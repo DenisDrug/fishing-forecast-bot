@@ -1,42 +1,71 @@
+import html
 import re
-from datetime import datetime
+import time
+from collections import OrderedDict
+from typing import Any, List
+
+TELEGRAM_MESSAGE_LIMIT = 4000
+
+_TAG_RE = re.compile(r'<[^>]+>')
 
 
-def validate_region_name(region: str) -> bool:
-    """Проверка валидности названия региона"""
-    if not region or len(region.strip()) < 2:
-        return False
+class TTLCache:
+    """Кэш с ограничением размера и временем жизни записей"""
 
-    region = region.strip()
+    def __init__(self, maxsize: int, ttl_seconds: float):
+        self._data = OrderedDict()
+        self._maxsize = maxsize
+        self._ttl = ttl_seconds
 
-    # Проверка на допустимые символы
-    if not re.match(r'^[a-zA-Zа-яА-ЯёЁ0-9\s\-\.\,]+$', region):
-        return False
+    def get(self, key: Any, default: Any = None) -> Any:
+        item = self._data.get(key)
+        if item is None:
+            return default
 
-    # Проверка на спам (много повторяющихся символов)
-    if re.search(r'(.)\1{10,}', region):
-        return False
+        stored_at, value = item
+        if time.monotonic() - stored_at > self._ttl:
+            self._data.pop(key, None)
+            return default
 
-    return True
+        self._data.move_to_end(key)
+        return value
+
+    def set(self, key: Any, value: Any):
+        self._data[key] = (time.monotonic(), value)
+        self._data.move_to_end(key)
+        while len(self._data) > self._maxsize:
+            self._data.popitem(last=False)
+
+    def pop(self, key: Any, default: Any = None) -> Any:
+        item = self._data.pop(key, None)
+        return default if item is None else item[1]
 
 
-def format_timestamp(timestamp: datetime) -> str:
-    """Форматирование времени"""
-    now = datetime.now()
-    delta = now - timestamp
+def split_text(text: str, limit: int = TELEGRAM_MESSAGE_LIMIT) -> List[str]:
+    """Делит текст на части, не длиннее limit символов, по границам строк"""
+    parts = []
+    current = ""
 
-    if delta.days == 0:
-        if delta.seconds < 60:
-            return "только что"
-        elif delta.seconds < 3600:
-            minutes = delta.seconds // 60
-            return f"{minutes} мин назад"
+    for line in text.split("\n"):
+        while len(line) > limit:
+            if current:
+                parts.append(current)
+                current = ""
+            parts.append(line[:limit])
+            line = line[limit:]
+
+        candidate = f"{current}\n{line}" if current else line
+        if len(candidate) > limit:
+            parts.append(current)
+            current = line
         else:
-            hours = delta.seconds // 3600
-            return f"{hours} ч назад"
-    elif delta.days == 1:
-        return "вчера"
-    elif delta.days < 7:
-        return f"{delta.days} дн назад"
-    else:
-        return timestamp.strftime('%d.%m.%Y')
+            current = candidate
+
+    if current or not parts:
+        parts.append(current)
+    return parts
+
+
+def strip_html(text: str) -> str:
+    """Убирает HTML-теги, оставляя текст"""
+    return html.unescape(_TAG_RE.sub('', text))

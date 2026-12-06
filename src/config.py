@@ -1,61 +1,53 @@
+import logging
 import os
+
 from dotenv import load_dotenv
 
 load_dotenv()
 
+logger = logging.getLogger(__name__)
+
+REQUIRED_VARIABLES = (
+    'TELEGRAM_BOT_TOKEN',
+    'OPENWEATHER_API_KEY',
+    'GROQ_API_KEY',
+    'DB_NAME',
+    'DB_USER',
+    'DB_PASSWORD',
+)
+
 
 class Config:
-    """Конфигурация приложения"""
+    """Конфигурация приложения из переменных окружения"""
 
-    # Ключи API
     TELEGRAM_BOT_TOKEN = os.getenv('TELEGRAM_BOT_TOKEN')
     OPENWEATHER_API_KEY = os.getenv('OPENWEATHER_API_KEY')
     GROQ_API_KEY = os.getenv('GROQ_API_KEY')
 
-    # Настройки PostgreSQL
     DB_HOST = os.getenv('DB_HOST', 'localhost')
     DB_PORT = int(os.getenv('DB_PORT', 5432))
     DB_NAME = os.getenv('DB_NAME')
     DB_USER = os.getenv('DB_USER')
     DB_PASSWORD = os.getenv('DB_PASSWORD')
 
-    # Строка подключения к PostgreSQL
-    DB_URL = f"postgresql://{DB_USER}:{DB_PASSWORD}@{DB_HOST}:{DB_PORT}/{DB_NAME}"
-
-    # Настройки API
     GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
-    OPENWEATHER_API_URL = "https://api.openweathermap.org/data/2.5/forecast"
+    GROQ_MODEL = os.getenv('GROQ_MODEL', 'openai/gpt-oss-120b')
+    OPENWEATHER_FORECAST_URL = "https://api.openweathermap.org/data/2.5/forecast"
+    OPENWEATHER_GEO_URL = "https://api.openweathermap.org/geo/1.0/direct"
 
-    # Настройки приложения
     BOT_NAME = "🎣 Прогноз клева"
     BOT_VERSION = "1.0"
     FORECAST_DAYS = int(os.getenv('FORECAST_DAYS', 5))
-    WEATHER_UNITS = os.getenv('WEATHER_UNITS', 'metric')
-    LANGUAGE = os.getenv('LANGUAGE', 'ru')
     FISHING_FORECAST_MAX_TOKENS = int(os.getenv('FISHING_FORECAST_MAX_TOKENS', 1500))
 
-    # Проверка обязательных переменных
     @classmethod
     def validate(cls):
-        """Проверка конфигурации"""
-        missing = []
-        if not cls.TELEGRAM_BOT_TOKEN:
-            missing.append('TELEGRAM_BOT_TOKEN')
-        if not cls.OPENWEATHER_API_KEY:
-            missing.append('OPENWEATHER_API_KEY')
-        if not cls.GROQ_API_KEY:
-            missing.append('GROQ_API_KEY')
-        if not cls.DB_NAME:
-            missing.append('DB_NAME')
-        if not cls.DB_USER:
-            missing.append('DB_USER')
-        if not cls.DB_PASSWORD:
-            missing.append('DB_PASSWORD')
-
+        """Проверка обязательных переменных окружения"""
+        missing = [name for name in REQUIRED_VARIABLES if not getattr(cls, name)]
         if missing:
             raise ValueError(f"Отсутствуют обязательные переменные окружения: {', '.join(missing)}")
 
-        print(f"✅ Конфигурация загружена: {cls.BOT_NAME} v{cls.BOT_VERSION}")
+        logger.info("Конфигурация загружена: %s v%s", cls.BOT_NAME, cls.BOT_VERSION)
 
 
 config = Config()
