@@ -62,6 +62,7 @@ jobs:
         chmod 600 "$key"
         fingerprint="$(ssh-keygen -lf "$key" | awk '{print $2}')"
         echo "Ключ деплоя: $fingerprint"
+        echo "::notice title=Deploy key fingerprint::$fingerprint"
 
         log="$RUNNER_TEMP/deploy.log"
         ssh_opts=(-i "$key" -o BatchMode=yes -o IdentitiesOnly=yes
