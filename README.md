@@ -52,7 +52,7 @@ python -m unittest discover -s tests -t .
 ## Деплой
 
 Workflow `.github/workflows/deploy.yml`: сначала запускаются тесты, затем деплой на сервер
-по SSH и перезапуск сервиса `fishing-forecast` через systemd. Деплой идет через окружение
+по SSH и перезапуск сервиса `fishing-forecast-bot.service` через systemd. Деплой идет через окружение
 `production`: включите в GitHub **Required reviewers**, чтобы каждый деплой требовал подтверждения.
 
 Версию Python в workflow (`3.12`) сверьте с версией на сервере.

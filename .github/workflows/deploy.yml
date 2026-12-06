@@ -1,4 +1,3 @@
-
 name: Deploy to Server
 
 on:
@@ -31,6 +30,7 @@ jobs:
   deploy:
     needs: test
     runs-on: ubuntu-latest
+    # Настройте в GitHub: Settings → Environments → production → Required reviewers
     environment: production
 
     steps:
@@ -60,9 +60,6 @@ jobs:
         key="$RUNNER_TEMP/deploy-ssh/id_deploy"
         printf '%s\n' "$SSH_PRIVATE_KEY" > "$key"
         chmod 600 "$key"
-        fingerprint="$(ssh-keygen -lf "$key" | awk '{print $2}')"
-        echo "Ключ деплоя: $fingerprint"
-        echo "::notice title=Deploy key fingerprint::$fingerprint"
 
         log="$RUNNER_TEMP/deploy.log"
         ssh_opts=(-i "$key" -o BatchMode=yes -o IdentitiesOnly=yes
