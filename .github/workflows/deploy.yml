@@ -34,20 +34,59 @@ jobs:
     environment: production
 
     steps:
-    - name: Deploy to server
-      uses: appleboy/ssh-action@v0.1.7
-      with:
-        host: ${{ secrets.SERVER_HOST }}
-        username: ${{ secrets.SERVER_USER }}
-        key: ${{ secrets.SSH_PRIVATE_KEY }}
-        port: 22
-        script: |
-          set -e
-          cd /root/fishing-forecast-bot
-          git pull origin main
-          source venv/bin/activate
-          pip install -r requirements.txt
+    - name: Check deployment secrets
+      env:
+        SERVER_HOST: ${{ secrets.SERVER_HOST }}
+        SERVER_USER: ${{ secrets.SERVER_USER }}
+        SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+      run: |
+        missing=()
+        for name in SERVER_HOST SERVER_USER SSH_PRIVATE_KEY; do
+          if [ -z "${!name}" ]; then missing+=("$name"); fi
+        done
+        if [ ${#missing[@]} -gt 0 ]; then
+          echo "::error title=Deploy secrets missing::${missing[*]}"
+          exit 1
+        fi
 
-          # Перезапуск через systemd
-          sudo systemctl restart fishing-forecast
-          echo "✅ Бот перезапущен через systemd"
+    - name: Deploy over SSH
+      env:
+        SERVER_HOST: ${{ secrets.SERVER_HOST }}
+        SERVER_USER: ${{ secrets.SERVER_USER }}
+        SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+      run: |
+        set -uo pipefail
+        install -d -m 700 "$RUNNER_TEMP/deploy-ssh"
+        key="$RUNNER_TEMP/deploy-ssh/id_deploy"
+        printf '%s\n' "$SSH_PRIVATE_KEY" > "$key"
+        chmod 600 "$key"
+        fingerprint="$(ssh-keygen -lf "$key" | awk '{print $2}')"
+        echo "Ключ деплоя: $fingerprint"
+
+        log="$RUNNER_TEMP/deploy.log"
+        ssh_opts=(-i "$key" -o BatchMode=yes -o IdentitiesOnly=yes
+                  -o ConnectTimeout=20 -o StrictHostKeyChecking=accept-new
+                  -o "UserKnownHostsFile=$RUNNER_TEMP/deploy-ssh/known_hosts")
+
+        run_remote() {
+          ssh "${ssh_opts[@]}" "$SERVER_USER@$SERVER_HOST" 'bash -s' 2>&1
+        }
+
+        if run_remote <<'REMOTE' | tee "$log"
+        set -euxo pipefail
+        cd /root/fishing-forecast-bot
+        echo "Текущий коммит на сервере:"; git rev-parse HEAD
+        git pull origin main
+        source venv/bin/activate
+        pip install -r requirements.txt
+        sudo systemctl restart fishing-forecast
+        sleep 3
+        systemctl is-active fishing-forecast
+        REMOTE
+        then
+          echo "Деплой выполнен"
+        else
+          message="$(tail -n 15 "$log" | tr '\n' '|' | sed -e 's/%/%25/g' -e 's/\r/%0D/g')"
+          echo "::error title=Deploy failed::$message"
+          exit 1
+        fi
