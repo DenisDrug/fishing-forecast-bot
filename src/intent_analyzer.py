@@ -26,6 +26,8 @@ REMOVE_WORDS = {
     'есть', 'дай', 'дайте', 'хочу', 'нужно', 'надо', 'можно',
     'посмотри', 'пожалуйста', 'а', 'и', 'или', 'но', 'что', 'как',
     'где', 'когда', 'зачем', 'почему', 'сколько',
+    'при', 'каких', 'каком', 'условиях', 'условия', 'хороший', 'хорошая',
+    'хорошо', 'клев', 'клёв', 'клюет', 'рыба', 'рыбалка', 'прогноз',
 }
 END_WORDS = {'на', 'в', 'для', 'по', 'у', 'с', 'за', 'из', 'от', 'до'}
 INTERJECTIONS = {'ах', 'ох', 'эх', 'ух'}
@@ -41,6 +43,7 @@ NOT_CITIES = {
 DAY_PHRASE_RE = re.compile(r'на\s+ближайшие?\s+(\d+)\s+дн[еяя]')
 DAYS_PHRASE_RE = re.compile(r'на\s+(\d+)\s+дн[еяя]')
 IN_PLACE_RE = re.compile(r'(?<![а-яё])в\s+([А-ЯЁа-яё][а-яё\-]+)', re.IGNORECASE)
+FORECAST_REQUEST_RE = re.compile(r'прогноз|какой\s+(\S+\s+)?клев|клюет')
 
 
 def _contains_any(text: str, patterns: list) -> bool:
@@ -109,6 +112,11 @@ def extract_time_period(text: str) -> Dict:
             result['period'] = f"{result['days']}_days"
 
     return result
+
+
+def is_forecast_request(text: str) -> bool:
+    """Просьба именно о прогнозе клева, а не общий вопрос про рыбалку"""
+    return bool(FORECAST_REQUEST_RE.search(text.lower()))
 
 
 def analyze(text: str) -> Dict:

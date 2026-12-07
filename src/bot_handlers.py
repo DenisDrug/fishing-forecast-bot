@@ -18,7 +18,7 @@ from .database import Database
 from .fishing_forecaster import FishingForecaster
 from .forecast_utils import slice_forecast
 from .http_client import http
-from .intent_analyzer import analyze, extract_city_from_query
+from .intent_analyzer import analyze, extract_city_from_query, is_forecast_request
 from .location_resolver import LocationResolver
 from .utils import TTLCache, split_text, strip_html
 from .weather_service import WeatherService
@@ -258,11 +258,11 @@ class FishingForecastBot:
         analysis = analyze(text)
         intent = analysis['intent']
 
-        if intent == 'fishing_forecast':
+        if intent == 'fishing_forecast' and (analysis['location'] or is_forecast_request(text)):
             await self._handle_fishing_request(update, analysis)
         elif analysis['location'] and intent == 'weather':
             await self._handle_weather_request(update, analysis)
-        elif '?' in text or intent == 'general_question':
+        elif '?' in text or intent in ('general_question', 'fishing_forecast'):
             await self._handle_ai_chat(update, text, analysis)
         else:
             await self._reply(message, "🎣 Напишите название города для прогноза или задайте вопрос о рыбалке.")

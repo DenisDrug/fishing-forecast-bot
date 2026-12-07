@@ -1,6 +1,6 @@
 import unittest
 
-from src.intent_analyzer import analyze, extract_city_from_query, extract_location
+from src.intent_analyzer import analyze, extract_city_from_query, extract_location, is_forecast_request
 
 
 class IntentAnalyzerTest(unittest.TestCase):
@@ -52,6 +52,21 @@ class IntentAnalyzerTest(unittest.TestCase):
 
     def test_extract_city_skips_service_words(self):
         self.assertEqual(extract_city_from_query("на Минск"), "Минск")
+
+    def test_general_fishing_question_has_no_place(self):
+        result = analyze("При каких условиях будет хороший клев?")
+
+        self.assertIsNone(result['location'])
+        self.assertFalse(is_forecast_request("При каких условиях будет хороший клев?"))
+
+    def test_forecast_phrase_is_not_a_place(self):
+        self.assertIsNone(extract_location("Прогноз клева"))
+        self.assertIsNone(extract_location("Клюет ли сегодня?"))
+
+    def test_forecast_request_without_place(self):
+        self.assertTrue(is_forecast_request("Какой клев завтра?"))
+        self.assertTrue(is_forecast_request("Прогноз клева"))
+        self.assertTrue(is_forecast_request("Клюет ли сегодня?"))
 
 
 if __name__ == '__main__':
