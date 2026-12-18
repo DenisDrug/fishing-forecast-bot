@@ -1,5 +1,6 @@
 import json
 import logging
+import threading
 from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional
 
@@ -101,6 +102,8 @@ class Database:
 
     def __init__(self):
         self.conn = None
+        # Операции идут из нескольких потоков (asyncio.to_thread), соединение общее
+        self._lock = threading.RLock()
 
     def _connect(self):
         self._reset()
@@ -124,16 +127,17 @@ class Database:
 
     def _run(self, operation: Callable):
         """Выполняет операцию; при обрыве соединения переподключается и повторяет один раз"""
-        for attempt in (1, 2):
-            if self.conn is None or self.conn.closed:
-                self._connect()
-            try:
-                return operation(self.conn)
-            except (psycopg2.OperationalError, psycopg2.InterfaceError):
-                self._reset()
-                if attempt == 2:
-                    raise
-                logger.warning("Соединение с PostgreSQL потеряно, переподключаюсь")
+        with self._lock:
+            for attempt in (1, 2):
+                if self.conn is None or self.conn.closed:
+                    self._connect()
+                try:
+                    return operation(self.conn)
+                except (psycopg2.OperationalError, psycopg2.InterfaceError):
+                    self._reset()
+                    if attempt == 2:
+                        raise
+                    logger.warning("Соединение с PostgreSQL потеряно, переподключаюсь")
 
     def init_tables(self):
         """Создание таблиц и индексов, если их еще нет"""
@@ -311,6 +315,7 @@ class Database:
         return self._run(fetch)
 
     def close(self):
-        if self.conn is not None:
-            self._reset()
-            logger.info("Соединение с PostgreSQL закрыто")
+        with self._lock:
+            if self.conn is not None:
+                self._reset()
+                logger.info("Соединение с PostgreSQL закрыто")

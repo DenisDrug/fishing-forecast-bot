@@ -59,7 +59,10 @@ python bot.py
 python -m unittest discover -s tests -t .
 ```
 
-Тесты не обращаются к сети, Telegram и базе данных.
+Тесты не обращаются к сети, Telegram и базе данных. Если пакеты `python-telegram-bot` не установлены,
+тесты обработчиков используют заглушки из `tests/stubs.py`. В CI заглушки не нужны.
+
+Линтер: `pip install ruff==0.8.4 && ruff check .` (правила в `ruff.toml`).
 
 ## Деплой
 

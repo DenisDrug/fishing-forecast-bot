@@ -1,4 +1,5 @@
 """Telegram-обработчики бота прогноза клева"""
+import asyncio
 import html
 import logging
 import re
@@ -30,6 +31,7 @@ from .weather_service import WeatherService
 logger = logging.getLogger(__name__)
 
 CONTEXT_TTL_SECONDS = 24 * 3600
+ACCESS_NOTICE_TTL_SECONDS = 300
 INVALID_LOCATION_WORDS = {'на', 'в', 'для', 'по', 'у', 'с', 'за', 'какой', 'какая', 'эти', 'дни'}
 
 WEATHER_QUESTION_PATTERNS = [
@@ -160,6 +162,7 @@ class FishingForecastBot:
         self.weather_service = WeatherService()
         self.fishing_forecaster = FishingForecaster()
         self.user_context = TTLCache(maxsize=5000, ttl_seconds=CONTEXT_TTL_SECONDS)
+        self.access_notices = TTLCache(maxsize=5000, ttl_seconds=ACCESS_NOTICE_TTL_SECONDS)
 
     async def _reply(self, message: Message, html_text: str, **kwargs):
         """Отправляет HTML-текст; длинные тексты делит на части, при ошибке разметки шлет без нее"""
@@ -200,12 +203,12 @@ class FishingForecastBot:
         if self._is_admin(user.id):
             return True
 
-        status = self.db.get_access_status(user.id)
+        status = await asyncio.to_thread(self.db.get_access_status, user.id)
         if status == APPROVED:
             return True
 
         if status is None:
-            if self.db.create_access_request(_user_data(user)):
+            if await asyncio.to_thread(self.db.create_access_request, _user_data(user)):
                 await self._notify_admin_about_request(context, user)
             text = ("⏳ Запрос на доступ отправлен администратору.\n"
                     "Ждите, пока вас одобрят.")
@@ -214,7 +217,10 @@ class FishingForecastBot:
         else:
             text = "⛔ Администратор отказал в доступе к боту."
 
-        await self._send_html(context, update.effective_chat.id, text)
+        # Не отвечаем на каждое сообщение: иначе ждущий пользователь может засыпать чат
+        if self.access_notices.get(user.id) is None:
+            self.access_notices.set(user.id, True)
+            await self._send_html(context, update.effective_chat.id, text)
         return False
 
     async def _notify_admin_about_request(self, context: ContextTypes.DEFAULT_TYPE, user: User):
@@ -235,8 +241,8 @@ class FishingForecastBot:
                 config.ADMIN_TELEGRAM_ID, user.id,
             )
 
-    def _menu_view(self) -> Tuple[str, InlineKeyboardMarkup]:
-        rows = self.db.list_access(limit=1000)
+    async def _menu_view(self) -> Tuple[str, InlineKeyboardMarkup]:
+        rows = await asyncio.to_thread(self.db.list_access, 1000)
         counts = {status: sum(1 for row in rows if row['status'] == status) for status in STATUS_TITLES}
         text = (
             "👥 <b>Управление доступом</b>\n\n"
@@ -249,8 +255,8 @@ class FishingForecastBot:
         ])
         return text, keyboard
 
-    def _list_view(self) -> Tuple[str, InlineKeyboardMarkup]:
-        rows = self.db.list_access(limit=50)
+    async def _list_view(self) -> Tuple[str, InlineKeyboardMarkup]:
+        rows = await asyncio.to_thread(self.db.list_access, 50)
         if not rows:
             text = "📋 Пользователей с запросами пока нет."
         else:
@@ -301,7 +307,7 @@ class FishingForecastBot:
     async def users_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not self._is_admin(update.effective_user.id):
             return
-        text, keyboard = self._menu_view()
+        text, keyboard = await self._menu_view()
         await self._reply(update.message, text, reply_markup=keyboard)
 
     async def _show_admin_view(self, query, text: str, keyboard: InlineKeyboardMarkup):
@@ -324,14 +330,14 @@ class FishingForecastBot:
         action, telegram_id = parsed
         if action == 'menu':
             await query.answer()
-            await self._show_admin_view(query, *self._menu_view())
+            await self._show_admin_view(query, *await self._menu_view())
             return
         if action == 'list':
             await query.answer()
-            await self._show_admin_view(query, *self._list_view())
+            await self._show_admin_view(query, *await self._list_view())
             return
 
-        row = self.db.get_access(telegram_id)
+        row = await asyncio.to_thread(self.db.get_access, telegram_id)
         if row is None:
             await query.answer("Пользователь не найден", show_alert=True)
             return
@@ -346,16 +352,16 @@ class FishingForecastBot:
             return
 
         if action == 'delete':
-            self.db.delete_access(telegram_id)
+            await asyncio.to_thread(self.db.delete_access, telegram_id)
             notice = ("⛔ Ваш доступ к боту отключен администратором.\n"
                       "Чтобы снова получить доступ, напишите боту.")
             await query.answer("Пользователь удален")
             await self._send_html(context, telegram_id, notice)
-            await self._show_admin_view(query, *self._list_view())
+            await self._show_admin_view(query, *await self._list_view())
             return
 
         new_status = APPROVED if action == 'approve' else REJECTED
-        self.db.set_access_status(telegram_id, new_status, admin_id)
+        await asyncio.to_thread(self.db.set_access_status, telegram_id, new_status, admin_id)
         if new_status == APPROVED:
             notice = "✅ Администратор одобрил доступ. Можно пользоваться ботом: напишите город или вопрос."
             toast = "Пользователь одобрен"
@@ -365,7 +371,7 @@ class FishingForecastBot:
 
         await query.answer(toast)
         await self._send_html(context, telegram_id, notice)
-        row = self.db.get_access(telegram_id)
+        row = await asyncio.to_thread(self.db.get_access, telegram_id)
         await self._show_admin_view(query, *self._card_view(row))
 
     async def start_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -374,8 +380,8 @@ class FishingForecastBot:
         user = update.effective_user
         self.user_context.pop(user.id)
 
-        self.db.save_user(_user_data(user))
-        stats = self.db.get_user_stats(user.id)
+        await asyncio.to_thread(self.db.save_user, _user_data(user))
+        stats = await asyncio.to_thread(self.db.get_user_stats, user.id)
 
         if stats and stats['total_requests'] > 0:
             last_request = stats['last_request'].strftime('%d.%m.%Y %H:%M') if stats['last_request'] else 'Нет'
@@ -423,10 +429,10 @@ class FishingForecastBot:
     async def history_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await self._ensure_access(update, context):
             return
-        await self._reply(update.message, self._history_text(update.effective_user.id))
+        await self._reply(update.message, await self._history_text(update.effective_user.id))
 
-    def _history_text(self, telegram_id: int) -> str:
-        rows = self.db.get_history(telegram_id, limit=10)
+    async def _history_text(self, telegram_id: int) -> str:
+        rows = await asyncio.to_thread(self.db.get_history, telegram_id, 10)
         if not rows:
             return ("📭 У вас еще нет истории запросов.\n"
                     "Напишите название региона, чтобы получить первый прогноз!")
@@ -605,8 +611,8 @@ class FishingForecastBot:
 
     async def _save_history(self, user: User, region: str, response: str):
         try:
-            user_db_id = self.db.save_user(_user_data(user))
-            self.db.save_forecast_request(user_db_id, region, response)
+            user_db_id = await asyncio.to_thread(self.db.save_user, _user_data(user))
+            await asyncio.to_thread(self.db.save_forecast_request, user_db_id, region, response)
         except Exception:
             logger.exception("Не удалось сохранить запрос в историю")
 
@@ -622,7 +628,7 @@ class FishingForecastBot:
         await query.answer()
 
         if query.data == "history":
-            text = self._history_text(query.from_user.id)
+            text = await self._history_text(query.from_user.id)
         elif query.data == "help":
             text = QUICK_HELP_TEXT
         elif query.data == "example_dialog":
