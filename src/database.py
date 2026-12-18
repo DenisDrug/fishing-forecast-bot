@@ -41,6 +41,32 @@ SCHEMA_STATEMENTS = [
     "CREATE INDEX IF NOT EXISTS idx_fishing_forecasts_request_date ON fishing_forecasts(request_date DESC)",
 ]
 
+ACCESS_TABLE_SQL = """
+    CREATE TABLE fishing_access (
+        telegram_id BIGINT PRIMARY KEY,
+        status VARCHAR(20) NOT NULL CHECK (status IN ('pending', 'approved', 'rejected')),
+        username VARCHAR(100),
+        first_name VARCHAR(100),
+        last_name VARCHAR(100),
+        requested_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        decided_at TIMESTAMP,
+        decided_by BIGINT
+    )
+"""
+
+# Пользователи, которые уже работали с ботом до появления контроля доступа, остаются одобренными
+ACCESS_BACKFILL_SQL = """
+    INSERT INTO fishing_access (telegram_id, status, username, first_name, last_name, decided_at)
+    SELECT telegram_id, 'approved', username, first_name, last_name, CURRENT_TIMESTAMP
+    FROM fishing_users
+"""
+
+CREATE_ACCESS_REQUEST_SQL = """
+    INSERT INTO fishing_access (telegram_id, status, username, first_name, last_name)
+    VALUES (%(telegram_id)s, 'pending', %(username)s, %(first_name)s, %(last_name)s)
+    ON CONFLICT (telegram_id) DO NOTHING
+"""
+
 UPSERT_USER_SQL = """
     INSERT INTO fishing_users
         (telegram_id, username, first_name, last_name, first_launch_date, last_request_date)
@@ -116,8 +142,83 @@ class Database:
                 for statement in SCHEMA_STATEMENTS:
                     cursor.execute(statement)
 
+                cursor.execute("SELECT to_regclass('fishing_access') IS NOT NULL")
+                if not cursor.fetchone()[0]:
+                    cursor.execute(ACCESS_TABLE_SQL)
+                    cursor.execute(ACCESS_BACKFILL_SQL)
+                    logger.info("Создана таблица доступа fishing_access, старые пользователи одобрены")
+
         self._run(create)
         logger.info("Таблицы PostgreSQL инициализированы")
+
+    def get_access_status(self, telegram_id: int) -> Optional[str]:
+        """pending / approved / rejected или None, если пользователь еще не подавал запрос"""
+        def fetch(conn):
+            with conn.cursor() as cursor:
+                cursor.execute("SELECT status FROM fishing_access WHERE telegram_id = %s", (telegram_id,))
+                row = cursor.fetchone()
+                return row[0] if row else None
+
+        return self._run(fetch)
+
+    def create_access_request(self, user: Dict[str, Any]) -> bool:
+        """Создает запрос на доступ; True, если запрос создан впервые"""
+        params = {
+            'telegram_id': user['telegram_id'],
+            'username': user.get('username'),
+            'first_name': user.get('first_name'),
+            'last_name': user.get('last_name'),
+        }
+
+        def create(conn):
+            with conn.cursor() as cursor:
+                cursor.execute(CREATE_ACCESS_REQUEST_SQL, params)
+                return cursor.rowcount == 1
+
+        return self._run(create)
+
+    def set_access_status(self, telegram_id: int, status: str, admin_id: int) -> bool:
+        """Одобряет или отклоняет пользователя; False, если такого пользователя нет"""
+        def update(conn):
+            with conn.cursor() as cursor:
+                cursor.execute(
+                    """
+                    UPDATE fishing_access
+                    SET status = %s, decided_at = CURRENT_TIMESTAMP, decided_by = %s
+                    WHERE telegram_id = %s
+                    """,
+                    (status, admin_id, telegram_id)
+                )
+                return cursor.rowcount == 1
+
+        return self._run(update)
+
+    def delete_access(self, telegram_id: int) -> bool:
+        """Удаляет запись доступа; профиль и история пользователя сохраняются"""
+        def delete(conn):
+            with conn.cursor() as cursor:
+                cursor.execute("DELETE FROM fishing_access WHERE telegram_id = %s", (telegram_id,))
+                return cursor.rowcount == 1
+
+        return self._run(delete)
+
+    def list_access(self, limit: int = 30) -> List[Dict[str, Any]]:
+        """Пользователи с доступом и запросами: сначала ожидающие одобрения"""
+        def fetch(conn):
+            with conn.cursor(cursor_factory=RealDictCursor) as cursor:
+                cursor.execute(
+                    """
+                    SELECT telegram_id, status, username, first_name, last_name, requested_at
+                    FROM fishing_access
+                    ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'approved' THEN 1 ELSE 2 END,
+                             requested_at DESC
+                    LIMIT %s
+                    """,
+                    (limit,)
+                )
+                return [dict(row) for row in cursor.fetchall()]
+
+        return self._run(fetch)
 
     def save_user(self, user: Dict[str, Any]) -> int:
         """Создает или обновляет пользователя, возвращает внутренний id"""

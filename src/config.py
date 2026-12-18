@@ -14,6 +14,7 @@ REQUIRED_VARIABLES = (
     'DB_NAME',
     'DB_USER',
     'DB_PASSWORD',
+    'ADMIN_TELEGRAM_ID',
 )
 
 
@@ -29,6 +30,8 @@ class Config:
     DB_NAME = os.getenv('DB_NAME')
     DB_USER = os.getenv('DB_USER')
     DB_PASSWORD = os.getenv('DB_PASSWORD')
+
+    ADMIN_TELEGRAM_ID = int(os.getenv('ADMIN_TELEGRAM_ID', 0))
 
     GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
     GROQ_MODEL = os.getenv('GROQ_MODEL', 'openai/gpt-oss-120b')

@@ -12,6 +12,10 @@ from telegram.ext import (
     Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 )
 
+from .access import (
+    APPROVED, CALLBACK_PREFIX, PENDING, REJECTED, STATUS_TITLES, action_callback, display_name,
+    parse_action_callback,
+)
 from .ai_chat_handler import answer_question
 from .config import config
 from .database import Database
@@ -177,7 +181,119 @@ class FishingForecastBot:
         except TelegramError as e:
             logger.debug("Не удалось удалить сообщение: %s", e)
 
+    def _is_admin(self, telegram_id: int) -> bool:
+        return telegram_id == config.ADMIN_TELEGRAM_ID
+
+    async def _send_html(self, context: ContextTypes.DEFAULT_TYPE, chat_id: int, text: str, reply_markup=None):
+        try:
+            await context.bot.send_message(chat_id=chat_id, text=text, parse_mode=ParseMode.HTML,
+                                           reply_markup=reply_markup)
+        except TelegramError as e:
+            logger.warning("Не удалось отправить сообщение %s: %s", chat_id, e)
+
+    async def _ensure_access(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+        """Пропускает одобренных пользователей; остальным отвечает статусом и отправляет запрос админу"""
+        user = update.effective_user
+        if self._is_admin(user.id):
+            return True
+
+        status = self.db.get_access_status(user.id)
+        if status == APPROVED:
+            return True
+
+        if status is None:
+            if self.db.create_access_request(_user_data(user)):
+                await self._notify_admin_about_request(context, user)
+            text = ("⏳ Запрос на доступ отправлен администратору.\n"
+                    "Ждите, пока вас одобрят.")
+        elif status == PENDING:
+            text = "⏳ Ваш запрос еще на рассмотрении. Ждите, пока вас одобрят."
+        else:
+            text = "⛔ Администратор отказал в доступе к боту."
+
+        await self._send_html(context, update.effective_chat.id, text)
+        return False
+
+    async def _notify_admin_about_request(self, context: ContextTypes.DEFAULT_TYPE, user: User):
+        username = f" @{_esc(user.username)}" if user.username else ""
+        text = (
+            "🔔 <b>Запрос на доступ к боту</b>\n\n"
+            f"👤 {_esc(user.full_name)}{username}\n"
+            f"🆔 <code>{user.id}</code>"
+        )
+        keyboard = InlineKeyboardMarkup([[
+            InlineKeyboardButton("✅ Добавить", callback_data=action_callback('approve', user.id)),
+            InlineKeyboardButton("❌ Отказать", callback_data=action_callback('reject', user.id)),
+        ]])
+        await self._send_html(context, config.ADMIN_TELEGRAM_ID, text, keyboard)
+
+    def _users_view(self) -> Tuple[str, Optional[InlineKeyboardMarkup]]:
+        rows = self.db.list_access()
+        if not rows:
+            return "👥 Пользователей с запросами пока нет.", None
+
+        lines = ["👥 <b>Пользователи бота</b>", ""]
+        keyboard = []
+        for index, row in enumerate(rows, 1):
+            telegram_id = row['telegram_id']
+            status = row['status']
+            lines.append(f"{index}. {_esc(display_name(row))} <code>{telegram_id}</code> — {STATUS_TITLES[status]}")
+
+            buttons = []
+            if status in (PENDING, REJECTED):
+                buttons.append(InlineKeyboardButton(f"✅ {index}", callback_data=action_callback('approve', telegram_id)))
+            if status == PENDING:
+                buttons.append(InlineKeyboardButton(f"❌ {index}", callback_data=action_callback('reject', telegram_id)))
+            if status in (APPROVED, REJECTED):
+                buttons.append(InlineKeyboardButton(f"🗑 {index}", callback_data=action_callback('delete', telegram_id)))
+            keyboard.append(buttons)
+
+        lines += ["", "<i>✅ — одобрить, ❌ — отказать, 🗑 — удалить (доступ снимается, история остается)</i>"]
+        return "\n".join(lines), InlineKeyboardMarkup(keyboard)
+
+    async def users_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not self._is_admin(update.effective_user.id):
+            return
+        text, keyboard = self._users_view()
+        await self._reply(update.message, text, reply_markup=keyboard)
+
+    async def _handle_access_callback(self, query, context: ContextTypes.DEFAULT_TYPE, data: str):
+        admin_id = query.from_user.id
+        if not self._is_admin(admin_id):
+            await query.answer("Недостаточно прав", show_alert=True)
+            return
+
+        parsed = parse_action_callback(data)
+        if parsed is None:
+            await query.answer()
+            return
+
+        action, telegram_id = parsed
+        if action == 'delete':
+            changed = self.db.delete_access(telegram_id)
+            result = f"Доступ пользователя {telegram_id} удален"
+            notice = ("⛔ Ваш доступ к боту отключен администратором.\n"
+                      "Чтобы снова получить доступ, напишите боту.")
+        else:
+            new_status = APPROVED if action == 'approve' else REJECTED
+            changed = self.db.set_access_status(telegram_id, new_status, admin_id)
+            if new_status == APPROVED:
+                result = f"Пользователь {telegram_id} одобрен"
+                notice = "✅ Администратор одобрил доступ. Можно пользоваться ботом: напишите город или вопрос."
+            else:
+                result = f"Пользователю {telegram_id} отказано"
+                notice = "⛔ Администратор отказал в доступе к боту."
+
+        if not changed:
+            await query.answer("Пользователь не найден", show_alert=True)
+            return
+
+        await query.answer(result)
+        await self._send_html(context, telegram_id, notice)
+
     async def start_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not await self._ensure_access(update, context):
+            return
         user = update.effective_user
         self.user_context.pop(user.id)
 
@@ -223,9 +339,13 @@ class FishingForecastBot:
         await self._reply(update.message, welcome, reply_markup=keyboard)
 
     async def help_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not await self._ensure_access(update, context):
+            return
         await self._reply(update.message, HELP_TEXT.format(name=_esc(config.BOT_NAME)))
 
     async def history_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not await self._ensure_access(update, context):
+            return
         await self._reply(update.message, self._history_text(update.effective_user.id))
 
     def _history_text(self, telegram_id: int) -> str:
@@ -253,6 +373,8 @@ class FishingForecastBot:
         return "\n".join(lines)
 
     async def handle_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
+        if not await self._ensure_access(update, context):
+            return
         message = update.message
         text = message.text.strip()
         analysis = analyze(text)
@@ -413,6 +535,13 @@ class FishingForecastBot:
 
     async def handle_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         query = update.callback_query
+        if (query.data or '').startswith(CALLBACK_PREFIX):
+            await self._handle_access_callback(query, context, query.data)
+            return
+
+        if not await self._ensure_access(update, context):
+            await query.answer()
+            return
         await query.answer()
 
         if query.data == "history":
@@ -443,6 +572,7 @@ class FishingForecastBot:
         application.add_handler(CommandHandler("start", self.start_command))
         application.add_handler(CommandHandler("help", self.help_command))
         application.add_handler(CommandHandler("history", self.history_command))
+        application.add_handler(CommandHandler("users", self.users_command))
         application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self.handle_message))
         application.add_handler(CallbackQueryHandler(self.handle_callback))
         application.add_error_handler(self.error_handler)
