@@ -13,8 +13,8 @@ from telegram.ext import (
 )
 
 from .access import (
-    APPROVED, CALLBACK_PREFIX, PENDING, REJECTED, STATUS_TITLES, action_callback, display_name,
-    parse_action_callback,
+    APPROVED, CALLBACK_PREFIX, PENDING, REJECTED, STATUS_ICONS, STATUS_TITLES, callback, display_name,
+    parse_callback,
 )
 from .ai_chat_handler import answer_question
 from .config import config
@@ -184,12 +184,15 @@ class FishingForecastBot:
     def _is_admin(self, telegram_id: int) -> bool:
         return telegram_id == config.ADMIN_TELEGRAM_ID
 
-    async def _send_html(self, context: ContextTypes.DEFAULT_TYPE, chat_id: int, text: str, reply_markup=None):
+    async def _send_html(self, context: ContextTypes.DEFAULT_TYPE, chat_id: int, text: str,
+                         reply_markup=None) -> bool:
         try:
             await context.bot.send_message(chat_id=chat_id, text=text, parse_mode=ParseMode.HTML,
                                            reply_markup=reply_markup)
+            return True
         except TelegramError as e:
             logger.warning("Не удалось отправить сообщение %s: %s", chat_id, e)
+            return False
 
     async def _ensure_access(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
         """Пропускает одобренных пользователей; остальным отвечает статусом и отправляет запрос админу"""
@@ -222,40 +225,90 @@ class FishingForecastBot:
             f"🆔 <code>{user.id}</code>"
         )
         keyboard = InlineKeyboardMarkup([[
-            InlineKeyboardButton("✅ Добавить", callback_data=action_callback('approve', user.id)),
-            InlineKeyboardButton("❌ Отказать", callback_data=action_callback('reject', user.id)),
+            InlineKeyboardButton("✅ Добавить", callback_data=callback('approve', user.id)),
+            InlineKeyboardButton("❌ Отказать", callback_data=callback('reject', user.id)),
         ]])
-        await self._send_html(context, config.ADMIN_TELEGRAM_ID, text, keyboard)
+        if not await self._send_html(context, config.ADMIN_TELEGRAM_ID, text, keyboard):
+            logger.error(
+                "Администратор %s не получил запрос на доступ от %s. "
+                "Откройте бота под админ-аккаунтом и нажмите /start.",
+                config.ADMIN_TELEGRAM_ID, user.id,
+            )
 
-    def _users_view(self) -> Tuple[str, Optional[InlineKeyboardMarkup]]:
-        rows = self.db.list_access()
+    def _menu_view(self) -> Tuple[str, InlineKeyboardMarkup]:
+        rows = self.db.list_access(limit=1000)
+        counts = {status: sum(1 for row in rows if row['status'] == status) for status in STATUS_TITLES}
+        text = (
+            "👥 <b>Управление доступом</b>\n\n"
+            f"⏳ Ждут одобрения: {counts[PENDING]}\n"
+            f"✅ С доступом: {counts[APPROVED]}\n"
+            f"⛔ Отказано: {counts[REJECTED]}"
+        )
+        keyboard = InlineKeyboardMarkup([
+            [InlineKeyboardButton("📋 Список пользователей", callback_data=callback('list'))],
+        ])
+        return text, keyboard
+
+    def _list_view(self) -> Tuple[str, InlineKeyboardMarkup]:
+        rows = self.db.list_access(limit=50)
         if not rows:
-            return "👥 Пользователей с запросами пока нет.", None
+            text = "📋 Пользователей с запросами пока нет."
+        else:
+            text = f"📋 <b>Пользователи ({len(rows)})</b>\nНажмите на пользователя, чтобы открыть карточку."
 
-        lines = ["👥 <b>Пользователи бота</b>", ""]
-        keyboard = []
-        for index, row in enumerate(rows, 1):
-            telegram_id = row['telegram_id']
-            status = row['status']
-            lines.append(f"{index}. {_esc(display_name(row))} <code>{telegram_id}</code> — {STATUS_TITLES[status]}")
+        keyboard = [
+            [InlineKeyboardButton(
+                f"{STATUS_ICONS[row['status']]} {display_name(row)}"[:60],
+                callback_data=callback('user', row['telegram_id']),
+            )]
+            for row in rows
+        ]
+        keyboard.append([InlineKeyboardButton("⬅️ В меню", callback_data=callback('menu'))])
+        return text, InlineKeyboardMarkup(keyboard)
 
-            buttons = []
-            if status in (PENDING, REJECTED):
-                buttons.append(InlineKeyboardButton(f"✅ {index}", callback_data=action_callback('approve', telegram_id)))
-            if status == PENDING:
-                buttons.append(InlineKeyboardButton(f"❌ {index}", callback_data=action_callback('reject', telegram_id)))
-            if status in (APPROVED, REJECTED):
-                buttons.append(InlineKeyboardButton(f"🗑 {index}", callback_data=action_callback('delete', telegram_id)))
-            keyboard.append(buttons)
+    def _card_view(self, row: Dict) -> Tuple[str, InlineKeyboardMarkup]:
+        telegram_id = row['telegram_id']
+        status = row['status']
+        text = (
+            f"👤 <b>{_esc(display_name(row))}</b>\n"
+            f"🆔 <code>{telegram_id}</code>\n"
+            f"Статус: {STATUS_TITLES[status]}\n"
+            f"Запрос: {row['requested_at']:%d.%m.%Y %H:%M}"
+        )
 
-        lines += ["", "<i>✅ — одобрить, ❌ — отказать, 🗑 — удалить (доступ снимается, история остается)</i>"]
-        return "\n".join(lines), InlineKeyboardMarkup(keyboard)
+        actions = {
+            PENDING: [('approve', "✅ Одобрить"), ('reject', "❌ Отказать")],
+            APPROVED: [('reject', "⛔ Отказать")],
+            REJECTED: [('approve', "✅ Одобрить")],
+        }[status]
+        buttons = [InlineKeyboardButton(label, callback_data=callback(action, telegram_id))
+                   for action, label in actions]
+        keyboard = [buttons, [InlineKeyboardButton("🗑 Удалить", callback_data=callback('ask_delete', telegram_id))],
+                    [InlineKeyboardButton("⬅️ К списку", callback_data=callback('list'))]]
+        return text, InlineKeyboardMarkup(keyboard)
+
+    def _confirm_delete_view(self, row: Dict) -> Tuple[str, InlineKeyboardMarkup]:
+        text = (
+            f"🗑 Удалить пользователя <b>{_esc(display_name(row))}</b>?\n\n"
+            "Доступ к боту будет снят. Профиль и история запросов сохранятся."
+        )
+        keyboard = InlineKeyboardMarkup([
+            [InlineKeyboardButton("⚠️ Да, удалить", callback_data=callback('delete', row['telegram_id']))],
+            [InlineKeyboardButton("Отмена", callback_data=callback('user', row['telegram_id']))],
+        ])
+        return text, keyboard
 
     async def users_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not self._is_admin(update.effective_user.id):
             return
-        text, keyboard = self._users_view()
+        text, keyboard = self._menu_view()
         await self._reply(update.message, text, reply_markup=keyboard)
+
+    async def _show_admin_view(self, query, text: str, keyboard: InlineKeyboardMarkup):
+        try:
+            await query.edit_message_text(text, parse_mode=ParseMode.HTML, reply_markup=keyboard)
+        except BadRequest as e:
+            logger.debug("Меню администратора не обновлено: %s", e)
 
     async def _handle_access_callback(self, query, context: ContextTypes.DEFAULT_TYPE, data: str):
         admin_id = query.from_user.id
@@ -263,33 +316,57 @@ class FishingForecastBot:
             await query.answer("Недостаточно прав", show_alert=True)
             return
 
-        parsed = parse_action_callback(data)
+        parsed = parse_callback(data)
         if parsed is None:
             await query.answer()
             return
 
         action, telegram_id = parsed
-        if action == 'delete':
-            changed = self.db.delete_access(telegram_id)
-            result = f"Доступ пользователя {telegram_id} удален"
-            notice = ("⛔ Ваш доступ к боту отключен администратором.\n"
-                      "Чтобы снова получить доступ, напишите боту.")
-        else:
-            new_status = APPROVED if action == 'approve' else REJECTED
-            changed = self.db.set_access_status(telegram_id, new_status, admin_id)
-            if new_status == APPROVED:
-                result = f"Пользователь {telegram_id} одобрен"
-                notice = "✅ Администратор одобрил доступ. Можно пользоваться ботом: напишите город или вопрос."
-            else:
-                result = f"Пользователю {telegram_id} отказано"
-                notice = "⛔ Администратор отказал в доступе к боту."
+        if action == 'menu':
+            await query.answer()
+            await self._show_admin_view(query, *self._menu_view())
+            return
+        if action == 'list':
+            await query.answer()
+            await self._show_admin_view(query, *self._list_view())
+            return
 
-        if not changed:
+        row = self.db.get_access(telegram_id)
+        if row is None:
             await query.answer("Пользователь не найден", show_alert=True)
             return
 
-        await query.answer(result)
+        if action == 'user':
+            await query.answer()
+            await self._show_admin_view(query, *self._card_view(row))
+            return
+        if action == 'ask_delete':
+            await query.answer()
+            await self._show_admin_view(query, *self._confirm_delete_view(row))
+            return
+
+        if action == 'delete':
+            self.db.delete_access(telegram_id)
+            notice = ("⛔ Ваш доступ к боту отключен администратором.\n"
+                      "Чтобы снова получить доступ, напишите боту.")
+            await query.answer("Пользователь удален")
+            await self._send_html(context, telegram_id, notice)
+            await self._show_admin_view(query, *self._list_view())
+            return
+
+        new_status = APPROVED if action == 'approve' else REJECTED
+        self.db.set_access_status(telegram_id, new_status, admin_id)
+        if new_status == APPROVED:
+            notice = "✅ Администратор одобрил доступ. Можно пользоваться ботом: напишите город или вопрос."
+            toast = "Пользователь одобрен"
+        else:
+            notice = "⛔ Администратор отказал в доступе к боту."
+            toast = "Пользователю отказано"
+
+        await query.answer(toast)
         await self._send_html(context, telegram_id, notice)
+        row = self.db.get_access(telegram_id)
+        await self._show_admin_view(query, *self._card_view(row))
 
     async def start_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await self._ensure_access(update, context):

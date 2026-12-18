@@ -1,20 +1,24 @@
 import unittest
 
-from src.access import action_callback, display_name, parse_action_callback
+from src.access import callback, display_name, parse_callback
 
 
-class ActionCallbackTest(unittest.TestCase):
-    def test_round_trip(self):
-        data = action_callback('approve', 123456789)
+class CallbackTest(unittest.TestCase):
+    def test_round_trip_with_user_id(self):
+        self.assertEqual(parse_callback(callback('approve', 123456789)), ('approve', 123456789))
+        self.assertEqual(parse_callback(callback('ask_delete', 42)), ('ask_delete', 42))
 
-        self.assertEqual(parse_action_callback(data), ('approve', 123456789))
+    def test_menu_and_list_have_no_id(self):
+        self.assertEqual(parse_callback(callback('menu')), ('menu', None))
+        self.assertEqual(parse_callback(callback('list')), ('list', None))
 
     def test_foreign_or_broken_data_is_rejected(self):
-        self.assertIsNone(parse_action_callback("history"))
-        self.assertIsNone(parse_action_callback("acc:drop:1"))
-        self.assertIsNone(parse_action_callback("acc:approve:abc"))
-        self.assertIsNone(parse_action_callback("acc:approve"))
-        self.assertIsNone(parse_action_callback(None))
+        self.assertIsNone(parse_callback("history"))
+        self.assertIsNone(parse_callback("acc:drop:1"))
+        self.assertIsNone(parse_callback("acc:approve:abc"))
+        self.assertIsNone(parse_callback("acc:approve"))
+        self.assertIsNone(parse_callback("acc:list:1"))
+        self.assertIsNone(parse_callback(None))
 
 
 class DisplayNameTest(unittest.TestCase):

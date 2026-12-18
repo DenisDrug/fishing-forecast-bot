@@ -202,6 +202,22 @@ class Database:
 
         return self._run(delete)
 
+    def get_access(self, telegram_id: int) -> Optional[Dict[str, Any]]:
+        def fetch(conn):
+            with conn.cursor(cursor_factory=RealDictCursor) as cursor:
+                cursor.execute(
+                    """
+                    SELECT telegram_id, status, username, first_name, last_name, requested_at
+                    FROM fishing_access
+                    WHERE telegram_id = %s
+                    """,
+                    (telegram_id,)
+                )
+                row = cursor.fetchone()
+                return dict(row) if row else None
+
+        return self._run(fetch)
+
     def list_access(self, limit: int = 30) -> List[Dict[str, Any]]:
         """Пользователи с доступом и запросами: сначала ожидающие одобрения"""
         def fetch(conn):
