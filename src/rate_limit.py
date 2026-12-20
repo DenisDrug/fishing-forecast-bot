@@ -3,6 +3,20 @@ import time
 from collections import defaultdict, deque
 from typing import Callable, DefaultDict, Deque, Optional
 
+MAX_MESSAGE_LENGTH = 2000
+RATE_LIMIT_WINDOW_SECONDS = 60
+OPENWEATHER_REQUESTS_PER_MINUTE = 10
+GROQ_REQUESTS_PER_MINUTE = 5
+
+
+def rate_limit_message(limit: int, what: str, wait_seconds: float) -> str:
+    """Сформировать понятное сообщение о временном ограничении."""
+    import math
+
+    seconds = max(1, math.ceil(wait_seconds))
+    return (f"⏳ Слишком много запросов {what}: не более {limit} в минуту. "
+            f"Попробуйте снова через {seconds} сек.")
+
 
 class PerUserRateLimiter:
     """Скользящее окно: не более max_requests запросов за period_seconds на пользователя"""
