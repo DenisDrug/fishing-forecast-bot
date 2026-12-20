@@ -7,9 +7,7 @@ from typing import Dict, Optional, Tuple
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update, User
 from telegram.constants import ParseMode
 from telegram.error import BadRequest, TelegramError
-from telegram.ext import (
-    Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler
-)
+from telegram.ext import Application, ContextTypes
 
 from .access import (
     APPROVED, CALLBACK_PREFIX, PENDING, REJECTED, STATUS_ICONS, STATUS_TITLES, callback, display_name,
@@ -93,8 +91,6 @@ def _esc(value) -> str:
 
 from .presentation import (
     _format_model_answer,
-    format_date as _format_date,
-    weather_emoji as _weather_emoji,
     format_weather as _format_weather_impl,
 )
 
