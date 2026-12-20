@@ -254,5 +254,51 @@ class PersistedContextTest(BotTestCase):
         self.assertIsNone(self.bot.user_context.get(50))
 
 
+class IntentRoutingTest(BotTestCase):
+    def test_fishing_advice_with_weather_is_answered_by_ai_chat(self):
+        self.configure_weather()
+        answer = mock.AsyncMock(return_value="Совет по ловле карася")
+        with mock.patch.object(bh, 'answer_question', answer):
+            update = make_update(50, "Как ловить карася в такую погоду?")
+            self.run_async(self.bot.handle_message(update, self.context))
+
+        self.assertTrue(any("Совет по ловле карася" in reply
+                            for reply in update.message.replies))
+        self.assertFalse(any("Ищу" in reply for reply in update.message.replies))
+        self.assertEqual(self.bot.location_resolver.resolve.await_count, 0)
+        self.assertEqual(self.bot.weather_service.get_forecast.await_count, 0)
+
+    def test_weather_without_place_uses_saved_context(self):
+        self.configure_weather()
+        self.bot.db.context[50] = {'last_location': 'Лида', 'last_weather': None}
+
+        update = make_update(50, "Какая погода?")
+        self.run_async(self.bot.handle_message(update, self.context))
+
+        self.assertEqual(self.bot.weather_service.get_forecast.await_count, 1)
+        self.assertTrue(any("Прогноз погоды" in reply
+                            for reply in update.message.replies))
+
+    def test_weather_without_place_and_context_asks_for_city(self):
+        self.configure_weather()
+
+        update = make_update(50, "Какая погода завтра?")
+        self.run_async(self.bot.handle_message(update, self.context))
+
+        self.assertTrue(any("Напишите название города" in reply
+                            for reply in update.message.replies))
+        self.assertEqual(self.bot.location_resolver.resolve.await_count, 0)
+
+    def test_weather_with_generic_word_asks_for_city(self):
+        self.configure_weather()
+
+        update = make_update(50, "Погода в такую погоду")
+        self.run_async(self.bot.handle_message(update, self.context))
+
+        self.assertTrue(any("Напишите название города" in reply
+                            for reply in update.message.replies))
+        self.assertEqual(self.bot.location_resolver.resolve.await_count, 0)
+
+
 if __name__ == '__main__':
     unittest.main()

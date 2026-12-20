@@ -624,7 +624,7 @@ class FishingForecastBot:
 
         if intent == 'fishing_forecast' and (analysis['location'] or is_forecast_request(text)):
             await self._handle_fishing_request(update, analysis)
-        elif analysis['location'] and intent == 'weather':
+        elif intent == 'weather':
             await self._handle_weather_request(update, analysis)
         elif '?' in text or intent in ('general_question', 'fishing_forecast'):
             await self._handle_ai_chat(update, text, analysis)
@@ -673,8 +673,12 @@ class FishingForecastBot:
         if location and location.lower() in INVALID_LOCATION_WORDS:
             location = extract_city_from_query(message.text)
 
+        if not location:
+            context_data = await self._get_context(user_id)
+            location = context_data.get('last_location')
+
         if not location or len(location) < 2:
-            await self._reply(message, "❌ Не удалось определить город. "
+            await self._reply(message, "🎣 Напишите название города для прогноза погоды. "
                                        "Укажите название явно, например: 'Лида' или 'Погода в Лиде'")
             return
 

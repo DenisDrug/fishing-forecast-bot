@@ -68,6 +68,78 @@ class IntentAnalyzerTest(unittest.TestCase):
         self.assertTrue(is_forecast_request("Прогноз клева"))
         self.assertTrue(is_forecast_request("Клюет ли сегодня?"))
 
+    def test_fishing_advice_with_weather_phrase_is_general_question(self):
+        result = analyze("Как ловить карася в такую погоду?")
+
+        self.assertEqual(result['intent'], 'general_question')
+        self.assertIsNone(result['location'])
+
+    def test_similar_fishing_advice_questions_are_not_weather_requests(self):
+        phrases = [
+            "Как ловить щуку в дождь?",
+            "Что лучше ловить в такую погоду?",
+            "Какая наживка нужна в такую погоду?",
+            "На что клюет карась в такую погоду?",
+            "Где искать рыбу в такую погоду?",
+            "Какие снасти использовать при таком ветре?",
+            "Как влияет погода на клев?",
+            "Какая рыба клюет в дождь?",
+            "Расскажи про клев окуня при текущей погоде",
+            "Что клюет в такую погоду?",
+        ]
+        for phrase in phrases:
+            with self.subTest(phrase=phrase):
+                result = analyze(phrase)
+                self.assertEqual(result['intent'], 'general_question')
+                self.assertIsNone(result['location'])
+
+    def test_generic_words_after_v_are_not_locations(self):
+        phrases = [
+            "Погода в субботу",
+            "Погода в выходные",
+            "Какая погода завтра?",
+            "Погода в такую погоду",
+            "Погода в эту субботу",
+        ]
+        for phrase in phrases:
+            with self.subTest(phrase=phrase):
+                result = analyze(phrase)
+                self.assertEqual(result['intent'], 'weather')
+                self.assertIsNone(result['location'])
+
+    def test_condition_phrase_does_not_hide_real_place(self):
+        result = analyze("Как ловить карася в такую погоду в Минске?")
+
+        self.assertEqual(result['intent'], 'general_question')
+        self.assertEqual(result['location'], 'Минске')
+
+    def test_weather_request_with_place_and_fishing_words_stays_weather(self):
+        result = analyze("Какая погода в Москве для ловли щуки?")
+
+        self.assertEqual(result['intent'], 'weather')
+        self.assertEqual(result['location'], 'Москве')
+
+    def test_forecast_in_weather_condition_with_place(self):
+        result = analyze("Какой клев в такую погоду в Минске?")
+
+        self.assertEqual(result['intent'], 'fishing_forecast')
+        self.assertEqual(result['location'], 'Минске')
+
+    def test_forecast_in_weather_condition_without_place_is_general(self):
+        result = analyze("Какой клев в такую погоду?")
+
+        self.assertEqual(result['intent'], 'general_question')
+        self.assertIsNone(result['location'])
+
+    def test_fish_names_are_not_locations(self):
+        self.assertIsNone(extract_location("Поймать карася"))
+        self.assertIsNone(extract_location("Как ловить судака"))
+        self.assertEqual(extract_location("Погода в Судаке"), "Судаке")
+
+    def test_city_extraction_skips_generic_words(self):
+        self.assertEqual(extract_city_from_query("Погода в такую погоду"), "")
+        self.assertEqual(extract_city_from_query("Погода в субботу"), "")
+
 
 if __name__ == '__main__':
     unittest.main()
