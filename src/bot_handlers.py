@@ -133,6 +133,48 @@ def _esc(value) -> str:
     return html.escape(str(value))
 
 
+def _format_fishing_answer(value: str) -> str:
+    """Convert common Markdown from the model into readable Telegram HTML."""
+    text = str(value or '').strip()
+    lines = text.splitlines()
+    formatted = []
+    in_table = False
+    for line in lines:
+        stripped = line.strip()
+        if not stripped:
+            if in_table:
+                in_table = False
+            formatted.append('')
+            continue
+        if stripped.startswith('|') and stripped.endswith('|'):
+            cells = [cell.strip() for cell in stripped.strip('|').split('|')]
+            if all(re.fullmatch(r':?-{3,}:?', cell) for cell in cells):
+                continue
+            if not in_table and cells:
+                formatted.append('📌 <b>' + html.escape(cells[0].strip('* ')) + '</b>')
+                formatted.extend('• ' + html.escape(cell.strip('* ')) for cell in cells[1:] if cell)
+            else:
+                formatted.extend('• ' + html.escape(cell.strip('* ')) for cell in cells if cell)
+            in_table = True
+            continue
+        in_table = False
+        line = re.sub(r'^#{1,6}\s*', '', stripped)
+        line = re.sub(r'^[-*+]\s+', '• ', line)
+        line = re.sub(r'\*\*(.+?)\*\*', r'<b>\1</b>', line)
+        line = re.sub(r'(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)', r'<i>\1</i>', line)
+        # Escape model text while preserving the HTML tags inserted above.
+        tags = []
+        def hold_tag(match):
+            tags.append(match.group(0))
+            return f'\x00{len(tags) - 1}\x00'
+        line = re.sub(r'<(/?)(b|i)>', hold_tag, line)
+        line = html.escape(line)
+        for index, tag in enumerate(tags):
+            line = line.replace(f'\x00{index}\x00', tag)
+        formatted.append(line)
+    return '\n'.join(formatted).strip()
+
+
 def _user_data(user: User) -> Dict:
     return {
         'telegram_id': user.id,
@@ -610,7 +652,8 @@ class FishingForecastBot:
         finally:
             await self._delete_quietly(thinking)
 
-        response = f"🎣 <b>Прогноз клева для {_esc(weather['location'])}</b>\n\n{_esc(analysis_text)}"
+        response = (f"🎣 <b>Прогноз клева для {_esc(weather['location'])}</b>\n\n"
+                    f"{_format_fishing_answer(analysis_text)}")
         await self._reply(message, response)
         await self._save_history(user, weather['location'], analysis_text)
 
