@@ -133,46 +133,117 @@ def _esc(value) -> str:
     return html.escape(str(value))
 
 
-def _format_fishing_answer(value: str) -> str:
-    """Convert common Markdown from the model into readable Telegram HTML."""
+_TABLE_SEPARATOR_RE = re.compile(r'^:?-{2,}:?$')
+_MARKDOWN_LINK_RE = re.compile(r'\[([^\]]+)\]\((https?://[^\s)]+)\)')
+
+
+def _format_inline_markdown(text: str) -> str:
+    """Escape text for Telegram HTML and convert simple inline Markdown."""
+    text = html.escape(text, quote=True)
+    text = re.sub(r'\*\*\*(.+?)\*\*\*', r'<b><i>\1</i></b>', text)
+    text = re.sub(r'\*\*(.+?)\*\*', r'<b>\1</b>', text)
+    text = re.sub(r'__(.+?)__', r'<b>\1</b>', text)
+    text = re.sub(r'~~(.+?)~~', r'<s>\1</s>', text)
+    text = re.sub(r'(?<!\*)\*(?!\*)([^*\n]+?)(?<!\*)\*(?!\*)', r'<i>\1</i>', text)
+    text = re.sub(r'`([^`\n]+)`', r'<code>\1</code>', text)
+    text = _MARKDOWN_LINK_RE.sub(r'<a href="\2">\1</a>', text)
+    return text
+
+
+def _is_table_line(line: str) -> bool:
+    stripped = line.strip()
+    if '|' not in stripped:
+        return False
+    return (stripped.startswith('|') or stripped.endswith('|')
+            or stripped.count('|') >= 2)
+
+
+def _split_table_row(line: str):
+    stripped = line.strip()
+    if stripped.startswith('|'):
+        stripped = stripped[1:]
+    if stripped.endswith('|'):
+        stripped = stripped[:-1]
+    return [cell.strip() for cell in stripped.split('|')]
+
+
+def _format_model_answer(value: str) -> str:
+    """Convert Markdown from the model into readable Telegram HTML."""
     text = str(value or '').strip()
     lines = text.splitlines()
     formatted = []
-    in_table = False
+    table_rows = []
+
+    def flush_table():
+        if not table_rows:
+            return
+        rows = []
+        headers = None
+        for cells in table_rows:
+            if cells and all(_TABLE_SEPARATOR_RE.match(cell) for cell in cells if cell):
+                continue
+            if headers is None:
+                headers = cells
+            else:
+                rows.append(cells)
+        table_rows.clear()
+
+        if formatted and formatted[-1] != '':
+            formatted.append('')
+        if not rows:
+            formatted.extend('• ' + _format_inline_markdown(cell) for cell in headers if cell)
+            return
+
+        blocks = []
+        for cells in rows:
+            cells = [cell for cell in cells]
+            if not any(cells):
+                continue
+            first, rest = cells[0], cells[1:]
+            block = []
+            if first:
+                first_html = re.sub(r'</?b>', '', _format_inline_markdown(first))
+                block.append('📌 <b>' + first_html + '</b>')
+            if len(cells) == len(headers) and len(headers) > 1:
+                for index, cell in enumerate(rest, start=1):
+                    if not cell:
+                        continue
+                    title = ''
+                    if headers[index]:
+                        title = re.sub(r'</?b>', '',
+                                       _format_inline_markdown(headers[index]))
+                    prefix = f'<b>{title}:</b> ' if title else ''
+                    block.append(f'• {prefix}{_format_inline_markdown(cell)}')
+            else:
+                block.extend('• ' + _format_inline_markdown(cell) for cell in rest if cell)
+            if not block:
+                block.append('• ' + _format_inline_markdown(first))
+            blocks.append('\n'.join(block))
+        formatted.append('\n\n'.join(blocks))
+        formatted.append('')
+
     for line in lines:
         stripped = line.strip()
         if not stripped:
-            if in_table:
-                in_table = False
+            flush_table()
             formatted.append('')
             continue
-        if stripped.startswith('|') and stripped.endswith('|'):
-            cells = [cell.strip() for cell in stripped.strip('|').split('|')]
-            if all(re.fullmatch(r':?-{3,}:?', cell) for cell in cells):
-                continue
-            if not in_table and cells:
-                formatted.append('📌 <b>' + html.escape(cells[0].strip('* ')) + '</b>')
-                formatted.extend('• ' + html.escape(cell.strip('* ')) for cell in cells[1:] if cell)
-            else:
-                formatted.extend('• ' + html.escape(cell.strip('* ')) for cell in cells if cell)
-            in_table = True
+        if _is_table_line(line):
+            table_rows.append(_split_table_row(line))
             continue
-        in_table = False
-        line = re.sub(r'^#{1,6}\s*', '', stripped)
-        line = re.sub(r'^[-*+]\s+', '• ', line)
-        line = re.sub(r'\*\*(.+?)\*\*', r'<b>\1</b>', line)
-        line = re.sub(r'(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)', r'<i>\1</i>', line)
-        # Escape model text while preserving the HTML tags inserted above.
-        tags = []
-        def hold_tag(match):
-            tags.append(match.group(0))
-            return f'\x00{len(tags) - 1}\x00'
-        line = re.sub(r'<(/?)(b|i)>', hold_tag, line)
-        line = html.escape(line)
-        for index, tag in enumerate(tags):
-            line = line.replace(f'\x00{index}\x00', tag)
-        formatted.append(line)
-    return '\n'.join(formatted).strip()
+        flush_table()
+        if re.fullmatch(r'[-*_]{3,}', stripped.replace(' ', '')):
+            formatted.append('──────────')
+            continue
+        stripped = re.sub(r'^#{1,6}\s*', '', stripped)
+        if stripped.startswith('>'):
+            stripped = '💬 ' + stripped.lstrip('>').strip()
+        stripped = re.sub(r'^[-*+]\s+', '• ', stripped)
+        formatted.append(_format_inline_markdown(stripped))
+    flush_table()
+
+    result = '\n'.join(formatted).strip()
+    return re.sub(r'\n{3,}', '\n\n', result)
 
 
 def _user_data(user: User) -> Dict:
@@ -591,7 +662,7 @@ class FishingForecastBot:
 
         answer = await answer_question(prompt)
         await self._delete_quietly(thinking)
-        await self._reply(message, _esc(answer))
+        await self._reply(message, _format_model_answer(answer))
         await self._save_history(update.effective_user, question, answer)
 
     async def _handle_weather_request(self, update: Update, analysis: Dict):
@@ -653,7 +724,7 @@ class FishingForecastBot:
             await self._delete_quietly(thinking)
 
         response = (f"🎣 <b>Прогноз клева для {_esc(weather['location'])}</b>\n\n"
-                    f"{_format_fishing_answer(analysis_text)}")
+                    f"{_format_model_answer(analysis_text)}")
         await self._reply(message, response)
         await self._save_history(user, weather['location'], analysis_text)
 
