@@ -40,6 +40,14 @@ SCHEMA_STATEMENTS = [
     """,
     "CREATE INDEX IF NOT EXISTS idx_fishing_forecasts_user_id ON fishing_forecasts(user_id)",
     "CREATE INDEX IF NOT EXISTS idx_fishing_forecasts_request_date ON fishing_forecasts(request_date DESC)",
+    """
+    CREATE TABLE IF NOT EXISTS fishing_user_context (
+        telegram_id BIGINT PRIMARY KEY,
+        last_location VARCHAR(200),
+        last_weather JSONB,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    )
+    """,
 ]
 
 ACCESS_TABLE_SQL = """
@@ -95,6 +103,23 @@ INSERT_FORECAST_SQL = """
     )
     SELECT id FROM new_forecast
 """
+
+SAVE_USER_CONTEXT_SQL = """
+    INSERT INTO fishing_user_context (telegram_id, last_location, last_weather, updated_at)
+    VALUES (%(telegram_id)s, %(last_location)s, %(last_weather)s, CURRENT_TIMESTAMP)
+    ON CONFLICT (telegram_id) DO UPDATE SET
+        last_location = EXCLUDED.last_location,
+        last_weather = EXCLUDED.last_weather,
+        updated_at = CURRENT_TIMESTAMP
+"""
+
+GET_USER_CONTEXT_SQL = """
+    SELECT last_location, last_weather
+    FROM fishing_user_context
+    WHERE telegram_id = %s
+"""
+
+DELETE_USER_CONTEXT_SQL = "DELETE FROM fishing_user_context WHERE telegram_id = %s"
 
 
 class Database:
@@ -313,6 +338,51 @@ class Database:
                 return [dict(row) for row in cursor.fetchall()]
 
         return self._run(fetch)
+
+    def save_user_context(self, telegram_id: int, last_location: Optional[str],
+                          last_weather: Optional[Dict[str, Any]]) -> None:
+        """Сохраняет последнее место и погоду пользователя для уточняющих вопросов"""
+        params = {
+            'telegram_id': telegram_id,
+            'last_location': last_location[:200] if last_location else None,
+            'last_weather': (json.dumps(last_weather, ensure_ascii=False)
+                             if last_weather is not None else None),
+        }
+
+        def save(conn):
+            with conn.cursor() as cursor:
+                cursor.execute(SAVE_USER_CONTEXT_SQL, params)
+
+        self._run(save)
+
+    def get_user_context(self, telegram_id: int) -> Optional[Dict[str, Any]]:
+        """Возвращает сохраненный контекст пользователя или None"""
+        def fetch(conn):
+            with conn.cursor(cursor_factory=RealDictCursor) as cursor:
+                cursor.execute(GET_USER_CONTEXT_SQL, (telegram_id,))
+                row = cursor.fetchone()
+                if not row:
+                    return None
+                weather = row['last_weather']
+                if isinstance(weather, str):
+                    try:
+                        weather = json.loads(weather)
+                    except ValueError:
+                        weather = None
+                return {
+                    'last_location': row['last_location'],
+                    'last_weather': weather,
+                }
+
+        return self._run(fetch)
+
+    def clear_user_context(self, telegram_id: int) -> None:
+        """Удаляет сохраненный контекст пользователя"""
+        def delete(conn):
+            with conn.cursor() as cursor:
+                cursor.execute(DELETE_USER_CONTEXT_SQL, (telegram_id,))
+
+        self._run(delete)
 
     def close(self):
         with self._lock:

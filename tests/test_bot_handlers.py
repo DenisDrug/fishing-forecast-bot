@@ -15,6 +15,8 @@ ADMIN_ID = 1000
 class FakeDB:
     def __init__(self):
         self.access = {}
+        self.context = {}
+        self.context_reads = 0
 
     def get_access_status(self, telegram_id):
         return self.access.get(telegram_id, {}).get('status')
@@ -58,6 +60,20 @@ class FakeDB:
 
     def save_forecast_request(self, *args, **kwargs):
         pass
+
+    def save_user_context(self, telegram_id, last_location, last_weather):
+        self.context[telegram_id] = {
+            'last_location': last_location,
+            'last_weather': dict(last_weather) if last_weather is not None else None,
+        }
+
+    def get_user_context(self, telegram_id):
+        self.context_reads += 1
+        stored = self.context.get(telegram_id)
+        return dict(stored) if stored is not None else None
+
+    def clear_user_context(self, telegram_id):
+        self.context.pop(telegram_id, None)
 
     def close(self):
         pass

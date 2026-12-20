@@ -2,6 +2,7 @@
 import asyncio
 import html
 import logging
+import math
 import re
 from datetime import datetime
 from typing import Dict, Optional, Tuple
@@ -25,6 +26,7 @@ from .forecast_utils import slice_forecast
 from .http_client import http
 from .intent_analyzer import analyze, extract_city_from_query, is_forecast_request
 from .location_resolver import LocationResolver
+from .rate_limit import PerUserRateLimiter
 from .utils import TTLCache, split_text, strip_html
 from .weather_service import WeatherService
 
@@ -32,7 +34,22 @@ logger = logging.getLogger(__name__)
 
 CONTEXT_TTL_SECONDS = 24 * 3600
 ACCESS_NOTICE_TTL_SECONDS = 300
+MAX_MESSAGE_LENGTH = 2000
+RATE_LIMIT_WINDOW_SECONDS = 60
+OPENWEATHER_REQUESTS_PER_MINUTE = 10
+GROQ_REQUESTS_PER_MINUTE = 5
 INVALID_LOCATION_WORDS = {'на', 'в', 'для', 'по', 'у', 'с', 'за', 'какой', 'какая', 'эти', 'дни'}
+
+TOO_LONG_MESSAGE = (
+    f"❌ Сообщение слишком длинное: максимум {MAX_MESSAGE_LENGTH} символов. "
+    "Сократите текст и попробуйте снова."
+)
+
+
+def _rate_limit_message(limit: int, what: str, wait_seconds: float) -> str:
+    seconds = max(1, math.ceil(wait_seconds))
+    return (f"⏳ Слишком много запросов {what}: не более {limit} в минуту. "
+            f"Попробуйте снова через {seconds} сек.")
 
 WEATHER_QUESTION_PATTERNS = [
     r'клев', r'клюет', r'ловить', r'рыбалк', r'ловится',
@@ -163,6 +180,27 @@ class FishingForecastBot:
         self.fishing_forecaster = FishingForecaster()
         self.user_context = TTLCache(maxsize=5000, ttl_seconds=CONTEXT_TTL_SECONDS)
         self.access_notices = TTLCache(maxsize=5000, ttl_seconds=ACCESS_NOTICE_TTL_SECONDS)
+        self.weather_limiter = PerUserRateLimiter(
+            OPENWEATHER_REQUESTS_PER_MINUTE, RATE_LIMIT_WINDOW_SECONDS
+        )
+        self.groq_limiter = PerUserRateLimiter(GROQ_REQUESTS_PER_MINUTE, RATE_LIMIT_WINDOW_SECONDS)
+
+    async def _get_context(self, user_id: int) -> Dict:
+        """Контекст пользователя: из TTLCache, а при промахе — из PostgreSQL"""
+        cached = self.user_context.get(user_id)
+        if cached is not None:
+            return dict(cached)
+
+        try:
+            stored = await asyncio.to_thread(self.db.get_user_context, user_id)
+        except Exception:
+            logger.exception("Не удалось прочитать контекст пользователя из PostgreSQL")
+            return {}
+        if not stored:
+            return {}
+
+        self.user_context.set(user_id, dict(stored))
+        return stored
 
     async def _reply(self, message: Message, html_text: str, **kwargs):
         """Отправляет HTML-текст; длинные тексты делит на части, при ошибке разметки шлет без нее"""
@@ -379,6 +417,10 @@ class FishingForecastBot:
             return
         user = update.effective_user
         self.user_context.pop(user.id)
+        try:
+            await asyncio.to_thread(self.db.clear_user_context, user.id)
+        except Exception:
+            logger.exception("Не удалось очистить контекст пользователя в PostgreSQL")
 
         await asyncio.to_thread(self.db.save_user, _user_data(user))
         stats = await asyncio.to_thread(self.db.get_user_stats, user.id)
@@ -459,7 +501,11 @@ class FishingForecastBot:
         if not await self._ensure_access(update, context):
             return
         message = update.message
-        text = message.text.strip()
+        raw_text = message.text or ''
+        if len(raw_text) > MAX_MESSAGE_LENGTH:
+            await self._reply(message, TOO_LONG_MESSAGE)
+            return
+        text = raw_text.strip()
         analysis = analyze(text)
         intent = analysis['intent']
 
@@ -476,9 +522,17 @@ class FishingForecastBot:
         message = update.message
         user_id = update.effective_user.id
 
+        wait = self.groq_limiter.hit(user_id)
+        if wait is not None:
+            await self._reply(
+                message, _rate_limit_message(GROQ_REQUESTS_PER_MINUTE, "к ИИ", wait)
+            )
+            return
+
         thinking = await message.reply_text("🤔 Думаю над ответом...")
         prompt = question
-        last_weather = (self.user_context.get(user_id) or {}).get('last_weather')
+        context_data = await self._get_context(user_id)
+        last_weather = context_data.get('last_weather')
 
         if last_weather and _question_needs_weather(question):
             prompt += (
@@ -514,20 +568,20 @@ class FishingForecastBot:
         await self._reply(message, f"🌤️ Ищу '{_esc(location)}'...")
 
         weather, error = await self._fetch_weather(
-            location, _start_offset(analysis['time_period']), analysis['days']
+            location, _start_offset(analysis['time_period']), analysis['days'], user_id
         )
         if error:
             await self._reply(message, error)
             return
 
-        self._remember_weather(user_id, weather)
+        await self._remember_weather(user_id, weather)
         await self._reply(message, self._format_weather(weather))
 
     async def _handle_fishing_request(self, update: Update, analysis: Dict):
         message = update.message
         user = update.effective_user
         query = message.text.strip()
-        context_data = self.user_context.get(user.id) or {}
+        context_data = await self._get_context(user.id)
 
         location = analysis['location'] or context_data.get('last_location')
         if not location:
@@ -535,16 +589,23 @@ class FishingForecastBot:
                                        "'Какой клев в Лиде?' или 'Будет ли рыба клевать завтра в Москве?'")
             return
 
+        wait = self.groq_limiter.hit(user.id)
+        if wait is not None:
+            await self._reply(
+                message, _rate_limit_message(GROQ_REQUESTS_PER_MINUTE, "к ИИ", wait)
+            )
+            return
+
         thinking = await message.reply_text(f"🎣 Анализирую условия для рыбалки в {location}...")
         try:
             weather, error = await self._fetch_weather(
-                location, _start_offset(analysis['time_period']), analysis['days']
+                location, _start_offset(analysis['time_period']), analysis['days'], user.id
             )
             if error:
                 await self._reply(message, error)
                 return
 
-            self._remember_weather(user.id, weather)
+            await self._remember_weather(user.id, weather)
             analysis_text = await self.fishing_forecaster.analyze(weather, query)
         finally:
             await self._delete_quietly(thinking)
@@ -554,8 +615,14 @@ class FishingForecastBot:
         await self._save_history(user, weather['location'], analysis_text)
 
     async def _fetch_weather(self, location: str, start_offset: int,
-                             days: int) -> Tuple[Optional[Dict], Optional[str]]:
+                             days: int, user_id: int) -> Tuple[Optional[Dict], Optional[str]]:
         """Прогноз для места: возвращает (погода, None) или (None, текст ошибки в HTML)"""
+        wait = self.weather_limiter.hit(user_id)
+        if wait is not None:
+            return None, _rate_limit_message(
+                OPENWEATHER_REQUESTS_PER_MINUTE, "прогноза погоды", wait
+            )
+
         resolved = await self.location_resolver.resolve(location)
         if not resolved:
             return None, f"❌ Не удалось найти '{_esc(location)}'. Проверьте название места."
@@ -576,10 +643,10 @@ class FishingForecastBot:
             'forecast': picked,
         }, None
 
-    def _remember_weather(self, user_id: int, weather: Dict):
-        """Сохраняет место и первый день прогноза для уточняющих вопросов"""
+    async def _remember_weather(self, user_id: int, weather: Dict):
+        """Сохраняет место и первый день прогноза в PostgreSQL и в TTLCache как кэш"""
         first = weather['forecast'][0]
-        context_data = self.user_context.get(user_id) or {}
+        context_data = await self._get_context(user_id)
         context_data['last_location'] = weather['name']
         context_data['last_weather'] = {
             'location': weather['location'],
@@ -591,6 +658,13 @@ class FishingForecastBot:
             'date': first['date'],
         }
         self.user_context.set(user_id, context_data)
+        try:
+            await asyncio.to_thread(
+                self.db.save_user_context, user_id,
+                context_data['last_location'], context_data['last_weather'],
+            )
+        except Exception:
+            logger.exception("Не удалось сохранить контекст пользователя в PostgreSQL")
 
     @staticmethod
     def _format_weather(weather: Dict) -> str:
