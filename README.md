@@ -8,8 +8,16 @@ Telegram-бот: прогноз погоды и клева рыбы для на�
 | Файл | Назначение |
 | --- | --- |
 | `bot.py` | Точка входа, логирование, код выхода при ошибке |
-| `src/bot_handlers.py` | Команды, сообщения, кнопки, отправка HTML-ответов |
-| `src/intent_analyzer.py` | Определение намерения, места и периода по тексту (без зависимостей) |
+| `src/bot_handlers.py` | Тонкий Telegram-адаптер: команды, callback и отправка ответов |
+| `src/message_pipeline.py` | Ограничение длины, подготовка текста, выбор маршрута и dispatch сценария |
+| `src/request_classifier.py`, `src/request_router.py` | Классификация намерения и выбор сценария запроса |
+| `src/scenarios/` | Сценарии погоды, прогноза клева и AI-чата |
+| `src/presentation.py`, `src/admin_views.py` | Форматирование ответов и административных экранов |
+| `src/access_service.py`, `src/admin_notifications.py` | Проверка/изменение доступа и уведомления администратора |
+| `src/context_service.py`, `src/history_service.py`, `src/start_service.py` | Контекст диалога, история запросов и подготовка команды `/start` |
+| `src/weather_forecast_service.py` | Лимитирование, геокодирование и подготовка прогноза |
+| `src/telegram_wiring.py`, `src/telegram_errors.py` | Регистрация Telegram-обработчиков и обработка ошибок |
+| `src/intent_analyzer.py` | Извлечение места и периода из текста |
 | `src/location_resolver.py` | Поиск места через OpenWeather Geocoding, варианты написания, кэш |
 | `src/weather_service.py` | Прогноз по координатам, кэш, агрегация по местным дням |
 | `src/forecast_utils.py` | Чистые функции: агрегация, срез по датам, фаза луны |
