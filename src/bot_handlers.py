@@ -14,7 +14,11 @@ from .access import (
     parse_callback,
 )
 from .access_service import AccessService
-from .presentation import help_text, start_welcome
+from .admin_notifications import notify_access_request
+from .presentation import (
+    EXAMPLE_TEXT, FALLBACK_MESSAGE, TOO_LONG_MESSAGE, callback_screen, help_text,
+    start_welcome,
+)
 from . import admin_views
 from .ai_chat_handler import answer_question
 from .config import config
@@ -42,17 +46,12 @@ from .utils import TTLCache, split_text, strip_html
 from .weather_service import WeatherService
 from .weather_forecast_service import WeatherForecastService
 from .telegram_wiring import register_handlers
+from .telegram_errors import handle_error
 
 logger = logging.getLogger(__name__)
 
 CONTEXT_TTL_SECONDS = 24 * 3600
 ACCESS_NOTICE_TTL_SECONDS = 300
-TOO_LONG_MESSAGE = (
-    f"❌ Сообщение слишком длинное: максимум {MAX_MESSAGE_LENGTH} символов. "
-    "Сократите текст и попробуйте снова."
-)
-
-
 WEATHER_EMOJI = [
     (('ясно', 'солн'), '☀️'),
     (('облач',), '☁️'),
@@ -69,20 +68,6 @@ QUALITY_EMOJI = {
     "Слабый": "🎣🎣",
     "Отсутствует": "🎣",
 }
-
-
-EXAMPLE_TEXT = (
-    "🎣 <b>Пример умного диалога:</b>\n\n"
-    "👤 <b>Вы:</b> Москва\n"
-    "🤖 <b>Бот:</b> Прогноз для Москвы...\n\n"
-    "👤 <b>Вы:</b> Река Москва\n"
-    "🤖 <b>Бот:</b> Для реки Москва рекомендую...\n\n"
-    "👤 <b>Вы:</b> Где ловить щуку?\n"
-    "🤖 <b>Бот:</b> Щуку на реке Москва лучше искать...\n\n"
-    "👤 <b>Вы:</b> Какие воблеры использовать?\n"
-    "🤖 <b>Бот:</b> Для щуки подойдут воблеры...\n\n"
-    "<i>Попробуйте такой диалог с ботом!</i> 🎣"
-)
 
 
 def _esc(value) -> str:
@@ -185,12 +170,7 @@ class FishingForecastBot:
         if status is None:
             if await self.access_service.request_access(_user_data(user)):
                 await self._notify_admin_about_request(context, user)
-            text = ("⏳ Запрос на доступ отправлен администратору.\n"
-                    "Ждите, пока вас одобрят.")
-        elif status == PENDING:
-            text = "⏳ Ваш запрос еще на рассмотрении. Ждите, пока вас одобрят."
-        else:
-            text = "⛔ Администратор отказал в доступе к боту."
+        text = self.access_service.status_message(status)
 
         # Не отвечаем на каждое сообщение: иначе ждущий пользователь может засыпать чат
         if self.access_notices.get(user.id) is None:
@@ -199,22 +179,11 @@ class FishingForecastBot:
         return False
 
     async def _notify_admin_about_request(self, context: ContextTypes.DEFAULT_TYPE, user: User):
-        username = f" @{_esc(user.username)}" if user.username else ""
-        text = (
-            "🔔 <b>Запрос на доступ к боту</b>\n\n"
-            f"👤 {_esc(user.full_name)}{username}\n"
-            f"🆔 <code>{user.id}</code>"
+        await notify_access_request(
+            user, config.ADMIN_TELEGRAM_ID,
+            lambda chat_id, text, keyboard: self._send_html(context, chat_id, text, keyboard),
+            error_logger=logger,
         )
-        keyboard = InlineKeyboardMarkup([[
-            InlineKeyboardButton("✅ Добавить", callback_data=callback('approve', user.id)),
-            InlineKeyboardButton("❌ Отказать", callback_data=callback('reject', user.id)),
-        ]])
-        if not await self._send_html(context, config.ADMIN_TELEGRAM_ID, text, keyboard):
-            logger.error(
-                "Администратор %s не получил запрос на доступ от %s. "
-                "Откройте бота под админ-аккаунтом и нажмите /start.",
-                config.ADMIN_TELEGRAM_ID, user.id,
-            )
 
     async def _menu_view(self) -> Tuple[str, InlineKeyboardMarkup]:
         rows = await asyncio.to_thread(self.db.list_access, 1000)
@@ -288,26 +257,19 @@ class FishingForecastBot:
             return
 
         if action == 'delete':
-            await self.access_service.delete(telegram_id)
-            notice = ("⛔ Ваш доступ к боту отключен администратором.\n"
-                      "Чтобы снова получить доступ, напишите боту.")
-            await query.answer("Пользователь удален")
+            _, notice, toast = await self.access_service.perform_admin_action(
+                action, telegram_id, admin_id
+            )
+            await query.answer(toast)
             await self._send_html(context, telegram_id, notice)
             await self._show_admin_view(query, *await self._list_view())
             return
 
-        new_status = APPROVED if action == 'approve' else REJECTED
-        await self.access_service.set_status(telegram_id, new_status, admin_id)
-        if new_status == APPROVED:
-            notice = "✅ Администратор одобрил доступ. Можно пользоваться ботом: напишите город или вопрос."
-            toast = "Пользователь одобрен"
-        else:
-            notice = "⛔ Администратор отказал в доступе к боту."
-            toast = "Пользователю отказано"
-
+        row, notice, toast = await self.access_service.perform_admin_action(
+            action, telegram_id, admin_id
+        )
         await query.answer(toast)
         await self._send_html(context, telegram_id, notice)
-        row = await self.access_service.get(telegram_id)
         await self._show_admin_view(query, *self._card_view(row))
 
     async def start_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -350,7 +312,7 @@ class FishingForecastBot:
             weather=self._handle_weather_request,
             ai_chat=self._handle_ai_chat,
             fallback=lambda target: self._reply(
-                target, "🎣 Напишите название города для прогноза или задайте вопрос о рыбалке."
+                target, FALLBACK_MESSAGE
             ),
         )
 
@@ -429,29 +391,17 @@ class FishingForecastBot:
             return
         await query.answer()
 
-        if query.data == "history":
-            text = await self._history_text(query.from_user.id)
-        elif query.data == "help":
-            text = help_text(config.BOT_NAME)
-        elif query.data == "example_dialog":
-            text = EXAMPLE_TEXT
-        else:
+        history = (await self._history_text(query.from_user.id)
+                   if query.data == 'history' else '')
+        text = callback_screen(query.data, history=history,
+                               bot_name=config.BOT_NAME, example=EXAMPLE_TEXT)
+        if text is None:
             return
 
         await query.edit_message_text(text, parse_mode=ParseMode.HTML)
 
     async def error_handler(self, update: object, context: ContextTypes.DEFAULT_TYPE):
-        logger.error("Ошибка в обработчике бота", exc_info=context.error)
-
-        if not isinstance(update, Update) or update.effective_chat is None:
-            return
-        try:
-            await context.bot.send_message(
-                chat_id=update.effective_chat.id,
-                text="❌ Произошла непредвиденная ошибка. Попробуйте еще раз или обратитесь к разработчику.",
-            )
-        except TelegramError as e:
-            logger.error("Не удалось отправить сообщение об ошибке: %s", e)
+        await handle_error(update, context)
 
     def setup_handlers(self, application: Application):
         register_handlers(application, self)

@@ -4,6 +4,21 @@ import html
 import re
 from datetime import datetime
 
+MAX_MESSAGE_LENGTH = 2000
+TOO_LONG_MESSAGE = (
+    f"❌ Сообщение слишком длинное: максимум {MAX_MESSAGE_LENGTH} символов. "
+    "Сократите текст и попробуйте снова."
+)
+FALLBACK_MESSAGE = "🎣 Напишите название города для прогноза или задайте вопрос о рыбалке."
+EXAMPLE_TEXT = (
+    "🎣 <b>Пример умного диалога:</b>\n\n"
+    "👤 <b>Вы:</b> Москва\n🤖 <b>Бот:</b> Прогноз для Москвы...\n\n"
+    "👤 <b>Вы:</b> Река Москва\n🤖 <b>Бот:</b> Для реки Москва рекомендую...\n\n"
+    "👤 <b>Вы:</b> Где ловить щуку?\n🤖 <b>Бот:</b> Щуку на реке Москва лучше искать...\n\n"
+    "👤 <b>Вы:</b> Какие воблеры использовать?\n🤖 <b>Бот:</b> Для щуки подойдут воблеры...\n\n"
+    "<i>Попробуйте такой диалог с ботом!</i> 🎣"
+)
+
 WEATHER_EMOJI = [
     (('ясно', 'солн'), '☀️'), (('облач',), '☁️'), (('дожд', 'лив'), '🌧️'),
     (('снег',), '❄️'), (('туман',), '🌫️'), (('гроз',), '⛈️'),
@@ -237,3 +252,14 @@ QUICK_HELP_TEXT = (
 
 def help_text(bot_name: str) -> str:
     return HELP_TEXT.format(name=escape(bot_name))
+
+
+def callback_screen(action: str, *, history: str, bot_name: str, example: str):
+    """Вернуть текст известного callback-экрана или None для неизвестного."""
+    if action == 'history':
+        return history
+    if action == 'help':
+        return help_text(bot_name)
+    if action == 'example_dialog':
+        return example
+    return None
