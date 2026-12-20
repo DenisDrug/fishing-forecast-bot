@@ -1,9 +1,10 @@
-"""Определение намерения и параметров запроса по тексту сообщения (без внешних зависимостей)"""
+"""Извлечение места и периода из запроса (без внешних зависимостей)."""
 import logging
 import re
 from typing import Dict, Optional
 
 logger = logging.getLogger(__name__)
+
 
 FISH_SPECIES_RE = re.compile(
     r'(?:'
@@ -28,43 +29,6 @@ FISH_SPECIES_RE = re.compile(
     r'сазан(?:а|у|ом|е|ы|ов)?|'
     r'толстолоб(?:ик|ика|ику|иком|ике|ики|иков)?'
     r')\b'
-)
-
-FISHING_TOPIC_PATTERNS = [
-    r'клев', r'клёв', r'клюет', r'клюёт', r'клевать', r'клевал', r'клюют',
-    r'лов(?:ить|лю|ишь|ит|им|ите|ят|ил|ила|или|ился|илась|ились|ится|ятся|ля|ле|ли)',
-    r'улов(?:а|у|ом|е|ы|ов)?\b',
-    r'рыбалк', r'рыбач',
-    r'рыб(?:а|у|ы|е|ой|ам|ами|ах)?\b',
-    r'прогноз.*клев', r'прогноз.*клёв', r'клев.*прогноз', r'клёв.*прогноз',
-    r'мирн[аой]', r'хищн[аой][к]?', r'поймат',
-    r'будет.*рыба', r'рыба.*будет', r'как.*клюет', r'как.*клюёт',
-    r'что.*по.*рыбе', r'какой.*клев', r'какой.*клёв',
-    r'снаст', r'наживк', r'приманк', r'удочк', r'спиннинг', r'фидер',
-    r'поплавк', r'блесн', r'воблер', r'мормышк', r'мотыль', r'опарыш',
-    r'прикормк', r'черв[ья]', r'крючк', r'леск', r'поводок', r'балансир',
-    r'жерлиц', FISH_SPECIES_RE.pattern,
-]
-
-WEATHER_PATTERNS = [
-    r'погод', r'температур', r'давлени', r'ветер', r'ветр',
-    r'влажност', r'осадк', r'облачност', r'солн', r'дожд', r'снег', r'снеж',
-    r'туман', r'мороз', r'жар[ауеы]', r'жарой', r'холод', r'пасмур', r'гроз',
-    r'облачн', r'ясн(?:о|ая|ый|ое|ые)\b',
-]
-
-# Ссылка на текущие условия, а не запрос данных о погоде
-CONDITION_REFERENCE_RE = re.compile(
-    r'в\s+такую\s+погод|при\s+такой\s+погод|в\s+эту\s+погод|при\s+этой\s+погод|'
-    r'при\s+текущей\s+погод|в\s+текущую\s+погод|при\s+нынешней\s+погод|'
-    r'в\s+нынешнюю\s+погод|в\s+такую\s+(?:жару|стужу|холод|духоту|непогоду|слякоть)|'
-    r'в\s+такой\s+(?:дождь|ветер|мороз|холод|зной)|'
-    r'при\s+таком\s+(?:дожде|ветре|давлении|морозе|холоде)|'
-    r'при\s+такой\s+(?:температуре|жаре|погоде|влажности)|'
-    r'в\s+(?:дождь|жару|мороз|холод|снег|туман|ветер|грозу|непогоду)|'
-    r'при\s+(?:дожде|жаре|морозе|ветре|снеге|тумане|грозе)|'
-    r'в\s+таких\s+условиях|при\s+таких\s+условиях|в\s+это\s+время|'
-    r'в\s+этот\s+сезон|в\s+это\s+время\s+года'
 )
 
 # Слова, которые не бывают названием места в запросе
@@ -181,21 +145,7 @@ NOT_CITIES = STOP_WORDS
 DAY_PHRASE_RE = re.compile(r'на\s+ближайшие?\s+(\d+)\s+дн[еяя]')
 DAYS_PHRASE_RE = re.compile(r'на\s+(\d+)\s+дн[еяя]')
 IN_PLACE_RE = re.compile(r'(?<![а-яё])в\s+([А-ЯЁа-яё][а-яё\-]+)', re.IGNORECASE)
-FORECAST_REQUEST_RE = re.compile(
-    r'прогноз.*(?:клев|клёв|рыб)|'
-    r'(?:какой|какая|какое|какие|каков)\s+(?:\S+\s+){0,2}(?:клев|клёв)|'
-    r'(?:клюет|клюёт|клевать)\s+ли|'
-    r'будет\s+ли\s+(?:клев|клёв|клевать|рыба)|'
-    r'будет\s+(?:клев|клёв|клевать)|'
-    r'(?:клев|клёв)\s+будет|'
-    r'(?:клев|клёв)\s+(?:сегодня|завтра|послезавтра|сейчас)|'
-    r'как\s+(?:клев|клёв)|'
-    r'стоит\s+ли\s+(?:ехать|идти|собираться)\s+на\s+рыбалк'
-)
 
-
-def _contains_any(text: str, patterns: list) -> bool:
-    return any(re.search(pattern, text, re.IGNORECASE) for pattern in patterns)
 
 
 def _is_location_candidate(word: str, *, allow_capitalized_fish: bool = False) -> bool:
@@ -278,35 +228,19 @@ def extract_time_period(text: str) -> Dict:
     return result
 
 
-def is_forecast_request(text: str) -> bool:
-    """Просьба именно о прогнозе клева, а не общий вопрос про рыбалку"""
-    return bool(FORECAST_REQUEST_RE.search(text.lower()))
 
+def is_forecast_request(text: str) -> bool:
+    from .request_classifier import is_forecast_request as classify_forecast
+    return classify_forecast(text)
 
 def analyze(text: str) -> Dict:
-    """Определяет намерение: fishing_forecast, weather или general_question"""
+    """Совместимый фасад: классифицирует запрос и извлекает его параметры."""
     text_lower = text.lower()
-
     location = extract_location(text)
     time_info = extract_time_period(text_lower)
-    fishing_topic = _contains_any(text_lower, FISHING_TOPIC_PATTERNS)
-    weather_topic = _contains_any(text_lower, WEATHER_PATTERNS)
-    forecast_request = is_forecast_request(text)
-    condition_reference = bool(CONDITION_REFERENCE_RE.search(text_lower))
-
-    if forecast_request and (location or not condition_reference):
-        intent = 'fishing_forecast'
-    elif weather_topic and location and not condition_reference:
-        intent = 'weather'
-    elif fishing_topic:
-        intent = 'general_question'
-    elif weather_topic or location:
-        intent = 'weather'
-    else:
-        intent = 'general_question'
-
+    from .request_classifier import classify_intent
     result = {
-        'intent': intent,
+        'intent': classify_intent(text, location),
         'location': location,
         'time_period': time_info['period'],
         'days': time_info['days'],
