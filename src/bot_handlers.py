@@ -2,16 +2,13 @@
 import asyncio
 import html
 import logging
-import math
-import re
-from datetime import datetime
 from typing import Dict, Optional, Tuple
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update, User
 from telegram.constants import ParseMode
 from telegram.error import BadRequest, TelegramError
 from telegram.ext import (
-    Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
+    Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler
 )
 
 from .access import (
@@ -40,7 +37,6 @@ from .rate_limit import (
     PerUserRateLimiter,
     rate_limit_message,
 )
-from .request_router import route_request
 from .scenarios.ai_chat import handle_ai_chat
 from .scenarios.fishing_forecast import handle_fishing_request
 from .scenarios.weather import handle_weather_request
@@ -119,20 +115,6 @@ def _start_offset(time_period: Optional[str]) -> int:
         return 2
     return 0
 
-
-def _format_date(day_str: str) -> str:
-    try:
-        return datetime.strptime(day_str, '%Y-%m-%d').strftime('%d.%m.%Y')
-    except ValueError:
-        return day_str
-
-
-def _weather_emoji(description: str) -> str:
-    text = description.lower()
-    for keywords, emoji in WEATHER_EMOJI:
-        if any(keyword in text for keyword in keywords):
-            return emoji
-    return '🌤️'
 
 
 class FishingForecastBot:
@@ -454,7 +436,7 @@ class FishingForecastBot:
         if query.data == "history":
             text = await self._history_text(query.from_user.id)
         elif query.data == "help":
-            text = QUICK_HELP_TEXT
+            text = help_text(config.BOT_NAME)
         elif query.data == "example_dialog":
             text = EXAMPLE_TEXT
         else:
