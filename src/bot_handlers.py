@@ -19,7 +19,7 @@ from .access import (
     parse_callback,
 )
 from .access_service import AccessService
-from .presentation import start_welcome
+from .presentation import help_text, start_welcome
 from . import admin_views
 from .ai_chat_handler import answer_question
 from .config import config
@@ -28,6 +28,8 @@ from .database import Database
 from .fishing_forecaster import FishingForecaster
 from .http_client import http
 from .history_service import HistoryService
+from .message_pipeline import dispatch, prepare_message
+from .start_service import StartService
 from .intent_analyzer import analyze
 from .location_resolver import LocationResolver
 from .rate_limit import (
@@ -74,45 +76,6 @@ QUALITY_EMOJI = {
     "Отсутствует": "🎣",
 }
 
-HELP_TEXT = (
-    "🎣 <b>{name} - Умный рыболовный помощник</b>\n\n"
-    "📖 <b>Как работает диалог:</b>\n\n"
-    "1️⃣ <b>ШАГ 1: Запрос прогноза</b>\n"
-    "Напишите название региона или города\n"
-    "<i>Пример:</i> Москва, Санкт-Петербург, Лида\n\n"
-    "2️⃣ <b>ШАГ 2: Уточняющие вопросы</b>\n"
-    "После получения прогноза можете спросить:\n"
-    "• <i>Конкретный водоем:</i> Река Неман, Озеро Белое\n"
-    "• <i>Виды рыб:</i> Где ловить щуку? Как поймать окуня?\n"
-    "• <i>Насадки и снасти:</i> Какие насадки? Какие снасти использовать?\n"
-    "• <i>Места ловли:</i> Где лучше ловить? Какие места?\n\n"
-    "🔍 <b>Пример диалога:</b>\n"
-    "Вы: Москва\n"
-    "Бот: Прогноз для Москвы...\n"
-    "Вы: Река Москва\n"
-    "Бот: Для реки Москва рекомендую...\n"
-    "Вы: Какие насадки для леща?\n"
-    "Бот: Для леща используйте...\n\n"
-    "📊 <b>Факторы влияния на клев:</b>\n"
-    "• <i>Давление:</i> Стабильное (760-763 мм рт.ст.) = хорошо\n"
-    "• <i>Температура:</i> 15-25°C = оптимально\n"
-    "• <i>Ветер:</i> 1-4 м/с = хорошо\n"
-    "• <i>Осадки:</i> Легкий дождь = часто улучшает\n\n"
-    "<i>Удачной рыбалки и интересных диалогов!</i> 🎣"
-)
-
-QUICK_HELP_TEXT = (
-    "🎣 <b>Быстрая помощь:</b>\n\n"
-    "📝 <b>Диалоговый режим:</b>\n"
-    "1. Запросите прогноз для региона\n"
-    "2. Задавайте уточняющие вопросы\n\n"
-    "💡 <b>Примеры вопросов:</b>\n"
-    "• Река [название] (после прогноза)\n"
-    "• Какие насадки для [вид рыбы]?\n"
-    "• Где лучше ловить [вид рыбы]?\n"
-    "• Какие снасти использовать?\n\n"
-    "<i>Попробуйте начать с запроса любого города!</i>"
-)
 
 EXAMPLE_TEXT = (
     "🎣 <b>Пример умного диалога:</b>\n\n"
@@ -184,6 +147,7 @@ class FishingForecastBot:
         self.user_context = TTLCache(maxsize=5000, ttl_seconds=CONTEXT_TTL_SECONDS)
         self.context_service = UserContextService(lambda: self.db, self.user_context)
         self.history_service = HistoryService(lambda: self.db)
+        self.start_service = StartService(lambda: self.db, self.user_context)
         self.access_notices = TTLCache(maxsize=5000, ttl_seconds=ACCESS_NOTICE_TTL_SECONDS)
         self.weather_limiter = PerUserRateLimiter(
             OPENWEATHER_REQUESTS_PER_MINUTE, RATE_LIMIT_WINDOW_SECONDS
@@ -372,14 +336,7 @@ class FishingForecastBot:
         if not await self._ensure_access(update, context):
             return
         user = update.effective_user
-        self.user_context.pop(user.id)
-        try:
-            await asyncio.to_thread(self.db.clear_user_context, user.id)
-        except Exception:
-            logger.exception("Не удалось очистить контекст пользователя в PostgreSQL")
-
-        await asyncio.to_thread(self.db.save_user, _user_data(user))
-        stats = await asyncio.to_thread(self.db.get_user_stats, user.id)
+        stats = await self.start_service.prepare(user)
 
         welcome, keyboard = start_welcome(
             user.first_name, config.BOT_NAME, config.FORECAST_DAYS, stats
@@ -389,7 +346,7 @@ class FishingForecastBot:
     async def help_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await self._ensure_access(update, context):
             return
-        await self._reply(update.message, HELP_TEXT.format(name=_esc(config.BOT_NAME)))
+        await self._reply(update.message, help_text(config.BOT_NAME))
 
     async def history_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not await self._ensure_access(update, context):
@@ -403,21 +360,21 @@ class FishingForecastBot:
         if not await self._ensure_access(update, context):
             return
         message = update.message
-        raw_text = message.text or ''
-        if len(raw_text) > MAX_MESSAGE_LENGTH:
+        text, analysis, route, too_long = prepare_message(
+            message.text or '', MAX_MESSAGE_LENGTH, analyzer=analyze
+        )
+        if too_long:
             await self._reply(message, TOO_LONG_MESSAGE)
             return
-        text = raw_text.strip()
-        analysis = analyze(text)
-        route = route_request(text, analysis)
-        if route == 'fishing_forecast':
-            await self._handle_fishing_request(update, analysis)
-        elif route == 'weather':
-            await self._handle_weather_request(update, analysis)
-        elif route == 'ai_chat':
-            await self._handle_ai_chat(update, text, analysis)
-        else:
-            await self._reply(message, "🎣 Напишите название города для прогноза или задайте вопрос о рыбалке.")
+        await dispatch(
+            route, update, text, analysis,
+            fishing=self._handle_fishing_request,
+            weather=self._handle_weather_request,
+            ai_chat=self._handle_ai_chat,
+            fallback=lambda target: self._reply(
+                target, "🎣 Напишите название города для прогноза или задайте вопрос о рыбалке."
+            ),
+        )
 
     async def _handle_ai_chat(self, update: Update, question: str, analysis: Dict):
         await handle_ai_chat(
