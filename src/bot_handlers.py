@@ -24,7 +24,7 @@ from .database import Database
 from .fishing_forecaster import FishingForecaster
 from .forecast_utils import slice_forecast
 from .http_client import http
-from .intent_analyzer import analyze, extract_city_from_query, is_forecast_request
+from .intent_analyzer import analyze, extract_city_from_query
 from .location_resolver import LocationResolver
 from .rate_limit import PerUserRateLimiter
 from .request_router import route_request
